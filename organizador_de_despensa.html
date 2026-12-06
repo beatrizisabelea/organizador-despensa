@@ -1,0 +1,708 @@
+<!-- ... existing code ... -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Organizador de Despensa</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            serif: ['Lora', 'Georgia', 'serif'],
+            sans: ['Plus Jakarta Sans', 'system-ui', 'sans-serif'],
+          },
+          colors: {
+            pine: {
+              50: '#F2F6F4',
+              100: '#E2ECE7',
+              200: '#DCE4DF',
+              600: '#3E6B54',
+              700: '#2D4F3E',
+              800: '#223D30',
+              900: '#182B22',
+            },
+            linen: {
+              50: '#FAF8F4',
+              100: '#F3EFE6',
+              200: '#E5DFD2',
+              300: '#D4CCB9',
+            },
+            terracotta: {
+              50: '#FBF3F2',
+              100: '#F6E3E0',
+              600: '#B85042',
+              700: '#9A3F33',
+            },
+            ochre: {
+              50: '#FBF7EE',
+              100: '#F5EBD6',
+              600: '#B58328',
+              700: '#92671C',
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #FAF8F4;
+      color: #1E2823;
+      font-family: 'Lora', Georgia, serif;
+    }
+    .font-ui {
+      font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    }
+    .custom-scroll::-webkit-scrollbar {
+<!-- ... existing code ... -->
+          <h1 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight">
+            Organizador de Despensa
+          </h1>
+          <p class="text-sm sm:text-base text-pine-100 leading-relaxed">
+            Controle sua reserva alimentar de 3 meses em metodologia FIFO, acompanhe ofertas reais na sua região e mantenha um guia prático de produtos clean label.
+          </p>
+        </div>
+<!-- ... existing code ... -->
+        <!-- Botão Google & Modo Visitante -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onclick="loginWithGoogle()"
+            class="font-ui w-full py-2.5 px-3 rounded-xl border border-pine-200 bg-linen-50/70 hover:bg-linen-100 text-pine-900 text-xs font-medium flex items-center justify-center gap-2 transition"
+          >
+            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+              <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"/>
+              <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"/>
+              <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"/>
+              <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"/>
+            </svg>
+            Entrar com Google
+          </button>
+
+          <button
+            type="button"
+            onclick="loginAsGuest()"
+            class="font-ui w-full py-2.5 px-3 rounded-xl border border-pine-200 bg-white hover:bg-linen-100 text-pine-800 text-xs font-medium flex items-center justify-center gap-2 transition"
+          >
+            Modo Visitante
+          </button>
+        </div>
+<!-- ... existing code ... -->
+        <form onsubmit="handleEmailAuth(event)" class="space-y-3">
+          <div id="registerExtraFields" class="hidden space-y-2.5">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label class="font-ui block text-[11px] font-medium text-stone-700 mb-1">Código da Despensa</label>
+                <input id="authPantryCode" type="text" placeholder="Ex.: CASA-01 (opcional)" class="font-ui w-full px-3 py-2 text-xs bg-linen-50 border border-pine-200 rounded-xl uppercase" />
+              </div>
+              <div>
+                <label class="font-ui block text-[11px] font-medium text-stone-700 mb-1">CEP</label>
+                <input id="authCep" type="text" placeholder="Ex.: 04560-001" class="font-ui w-full px-3 py-2 text-xs bg-linen-50 border border-pine-200 rounded-xl" />
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label class="font-ui block text-[11px] font-medium text-stone-700 mb-1">Bairro</label>
+                <input id="authNeighborhood" type="text" placeholder="Ex.: Centro" class="font-ui w-full px-3 py-2 text-xs bg-linen-50 border border-pine-200 rounded-xl" />
+              </div>
+              <div>
+                <label class="font-ui block text-[11px] font-medium text-stone-700 mb-1">Cidade - UF</label>
+                <input id="authCityUf" type="text" placeholder="Ex.: São Paulo - SP" class="font-ui w-full px-3 py-2 text-xs bg-linen-50 border border-pine-200 rounded-xl" />
+              </div>
+            </div>
+            <div>
+              <label class="font-ui block text-[11px] font-medium text-stone-700 mb-1">Mercados Preferidos da Região</label>
+              <input id="authMarkets" type="text" placeholder="Ex.: Carrefour, Pão de Açúcar, Assaí, Amazon, Mercado Livre" class="font-ui w-full px-3 py-2 text-xs bg-linen-50 border border-pine-200 rounded-xl" />
+            </div>
+          </div>
+<!-- ... existing code ... -->
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <h1 id="headerPantryTitle" class="text-xl sm:text-2xl font-semibold tracking-tight text-pine-800">
+                  Organizador de Despensa
+                </h1>
+                <span id="syncStatusBadge" class="font-ui inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-pine-100 text-pine-800">
+                  <span class="w-1.5 h-1.5 rounded-full bg-pine-600"></span>
+                  Sincronizado
+                </span>
+              </div>
+              <p id="headerSubtitle" class="font-ui text-xs text-stone-500 mt-0.5">
+                Configure seu endereço para pesquisa regional
+              </p>
+            </div>
+          </div>
+
+          <!-- Ações Rápidas -->
+          <div class="flex flex-wrap items-center gap-2 font-ui">
+            <button
+              type="button"
+              onclick="openShareModal()"
+              class="px-3 py-2 rounded-xl border border-pine-200 bg-white hover:bg-linen-100 text-pine-800 text-xs font-medium transition"
+            >
+              Endereço &amp; Despensa
+            </button>
+            <button
+              type="button"
+              onclick="openInvoiceModal()"
+              class="px-3 py-2 rounded-xl border border-pine-200 bg-white hover:bg-linen-100 text-pine-800 text-xs font-medium transition"
+            >
+              + Importar Nota
+            </button>
+            <button
+              type="button"
+              onclick="openItemModal()"
+              class="px-3.5 py-2 rounded-xl bg-pine-700 hover:bg-pine-800 text-linen-50 text-xs font-medium shadow-2xs transition"
+            >
+              + Novo Item
+            </button>
+<!-- ... existing code ... -->
+          <div class="flex items-center gap-2 font-ui">
+            <button
+              type="button"
+              onclick="loadSampleItems()"
+              class="px-3 py-2 rounded-xl bg-white border border-pine-200 hover:bg-linen-100 text-xs text-pine-800 font-medium"
+            >
+              Carregar Exemplos
+            </button>
+            <select id="statusFilterSelect" onchange="renderInventory()" class="px-3 py-2 rounded-xl bg-white border border-pine-200 text-xs text-stone-700">
+<!-- ... existing code ... -->
+  <!-- ======================================================================= -->
+  <!-- MODAL: ENDEREÇO & DESPENSA COMPARTILHADA                                -->
+  <!-- ======================================================================= -->
+  <div id="shareModal" class="hidden fixed inset-0 z-50 bg-stone-900/40 backdrop-blur-2xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl border border-pine-200 max-w-lg w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto custom-scroll">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-semibold text-pine-800">Endereço &amp; Despensa</h3>
+        <button type="button" onclick="closeShareModal()" class="font-ui text-xs text-stone-400 hover:text-stone-700">Fechar</button>
+      </div>
+      <p class="font-ui text-xs text-stone-500">
+        O agente de compras utiliza o endereço e os mercados abaixo para consultar disponibilidade e preços na sua região.
+      </p>
+
+      <div class="p-3 rounded-2xl bg-linen-50 border border-pine-200 flex items-center justify-between gap-2 font-ui text-xs">
+        <div>
+          <span class="text-[11px] text-stone-500 block">Código da Despensa Atual</span>
+          <code id="currentPantryCodeText" class="text-pine-900 font-semibold"></code>
+        </div>
+        <button type="button" onclick="copyPantryCode()" class="px-2.5 py-1.5 rounded-lg bg-pine-700 text-linen-50 text-[11px] shrink-0">
+          Copiar Código
+        </button>
+      </div>
+
+      <form onsubmit="savePantryProfile(event)" class="space-y-3 font-ui text-xs">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label class="block font-medium text-stone-700 mb-1">Bairro</label>
+            <input id="profileNeighborhood" type="text" required placeholder="Ex.: Centro" class="w-full px-3 py-2 rounded-xl bg-linen-50 border border-pine-200" />
+          </div>
+          <div>
+            <label class="block font-medium text-stone-700 mb-1">Cidade - UF</label>
+            <input id="profileCityUf" type="text" required placeholder="Ex.: São Paulo - SP" class="w-full px-3 py-2 rounded-xl bg-linen-50 border border-pine-200" />
+          </div>
+          <div>
+            <label class="block font-medium text-stone-700 mb-1">CEP</label>
+            <input id="profileCep" type="text" required placeholder="Ex.: 04560-001" class="w-full px-3 py-2 rounded-xl bg-linen-50 border border-pine-200" />
+          </div>
+        </div>
+        <div>
+          <label class="block font-medium text-stone-700 mb-1">Mercados Preferidos da Região</label>
+          <input id="profileMarkets" type="text" required placeholder="Ex.: Carrefour, Pão de Açúcar, Assaí, Amazon, Mercado Livre" class="w-full px-3 py-2 rounded-xl bg-linen-50 border border-pine-200" />
+        </div>
+        <div class="flex justify-end">
+          <button type="submit" class="px-4 py-2 rounded-xl bg-pine-700 hover:bg-pine-800 text-linen-50 font-medium">
+            Salvar Endereço
+          </button>
+        </div>
+      </form>
+
+      <form onsubmit="switchPantryByCode(event)" class="flex gap-2 font-ui text-xs pt-3 border-t border-linen-200">
+        <input id="joinPantryInput" type="text" required placeholder="Entrar em outra despensa pelo código" class="flex-1 px-3 py-2 rounded-xl bg-linen-50 border border-pine-200 uppercase" />
+        <button type="submit" class="px-3.5 py-2 rounded-xl border border-pine-700 text-pine-800 font-medium">
+          Conectar
+        </button>
+      </form>
+    </div>
+  </div>
+<!-- ... existing code ... -->
+    import {
+      getAuth,
+      onAuthStateChanged,
+      GoogleAuthProvider,
+      signInWithPopup,
+      signInAnonymously,
+      signInWithEmailAndPassword,
+      createUserWithEmailAndPassword,
+      signOut
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import {
+      getFirestore,
+      doc,
+      getDoc,
+      setDoc,
+      updateDoc,
+      deleteDoc,
+      onSnapshot,
+      collection,
+      addDoc
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyCstQnzclXYAt4lZC-QHUWqPqCyrmGt-LQ",
+      authDomain: "planejamento-despensa.firebaseapp.com",
+      projectId: "planejamento-despensa",
+      storageBucket: "planejamento-despensa.firebasestorage.app",
+      messagingSenderId: "785937846651",
+      appId: "1:785937846651:web:3cc22440933293f2bdadde"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+<!-- ... existing code ... -->
+    const state = {
+      user: null,
+      pantryId: null,
+      pantryProfile: {
+        bairro: "",
+        cidade_uf: "",
+        cep: "",
+        mercados_preferidos: "Carrefour, Pão de Açúcar, Assaí, Amazon, Mercado Livre"
+      },
+      activeTab: "inventario",
+      selectedCategory: "Todos",
+      authMode: "login",
+      items: [],
+      manualCartIds: new Set(),
+      cleanLabelBrands: [],
+      dailyData: {
+        ofertas_dia: [],
+        radar_noticias: []
+      },
+      consumptionLogs: [],
+      unsubscribers: []
+    };
+<!-- ... existing code ... -->
+    window.loginWithGoogle = async function () {
+      try {
+        const provider = new GoogleAuthProvider();
+        await signInWithPopup(auth, provider);
+      } catch (err) {
+        showToast("Não foi possível entrar com Google.", "error");
+      }
+    };
+
+    window.loginAsGuest = async function () {
+      try {
+        await signInAnonymously(auth);
+      } catch (err) {
+        showToast("Ative o login Anônimo no Firebase ou entre com e-mail.", "error");
+      }
+    };
+
+    window.handleEmailAuth = async function (e) {
+      e.preventDefault();
+      const email = document.getElementById("authEmail").value.trim();
+      const password = document.getElementById("authPassword").value;
+      const errBox = document.getElementById("authErrorMsg");
+      errBox.classList.add("hidden");
+
+      try {
+        if (state.authMode === "register") {
+          const cred = await createUserWithEmailAndPassword(auth, email, password);
+          const rawCode = document.getElementById("authPantryCode").value.trim().toUpperCase();
+          const targetPantryId = rawCode || `CASA-${cred.user.uid.slice(0, 6).toUpperCase()}`;
+          const bairro = document.getElementById("authNeighborhood").value.trim();
+          const cidadeUf = document.getElementById("authCityUf").value.trim();
+          const cep = document.getElementById("authCep").value.trim();
+          const mercados =
+            document.getElementById("authMarkets").value.trim() ||
+            "Carrefour, Pão de Açúcar, Assaí, Amazon, Mercado Livre";
+
+          await setDoc(doc(db, "users", cred.user.uid), {
+            email,
+            pantryId: targetPantryId,
+            updatedAt: new Date().toISOString()
+          });
+
+          const profileRef = doc(db, "despensas", targetPantryId, "config", "perfil");
+          const existingProfile = await getDoc(profileRef);
+          if (!existingProfile.exists() || bairro || cidadeUf || cep) {
+            await setDoc(
+              profileRef,
+              {
+                codigo_despensa: targetPantryId,
+                bairro,
+                cidade_uf: cidadeUf,
+                cep,
+                mercados_preferidos: mercados,
+                atualizado_em: new Date().toISOString()
+              },
+              { merge: true }
+            );
+          }
+        } else {
+          await signInWithEmailAndPassword(auth, email, password);
+        }
+      } catch (err) {
+        errBox.textContent = "Verifique e-mail e senha (mínimo 6 caracteres) e tente novamente.";
+        errBox.classList.remove("hidden");
+      }
+    };
+
+    window.logoutUser = async function () {
+      state.unsubscribers.forEach((fn) => fn());
+      state.unsubscribers = [];
+      await signOut(auth);
+    };
+
+    onAuthStateChanged(auth, async (user) => {
+      state.user = user;
+      if (!user) {
+        document.getElementById("authScreen").classList.remove("hidden");
+        document.getElementById("mainAppShell").classList.add("hidden");
+        return;
+      }
+
+      document.getElementById("authScreen").classList.add("hidden");
+      document.getElementById("mainAppShell").classList.remove("hidden");
+
+      const userRef = doc(db, "users", user.uid);
+      const userSnap = await getDoc(userRef);
+      let pantryId = userSnap.exists() ? userSnap.data().pantryId : null;
+
+      if (!pantryId) {
+        pantryId = `CASA-${user.uid.slice(0, 6).toUpperCase()}`;
+        await setDoc(userRef, {
+          email: user.email || "visitante",
+          pantryId,
+          updatedAt: new Date().toISOString()
+        });
+        await setDoc(
+          doc(db, "despensas", pantryId, "config", "perfil"),
+          {
+            codigo_despensa: pantryId,
+            bairro: "",
+            cidade_uf: "",
+            cep: "",
+            mercados_preferidos: "Carrefour, Pão de Açúcar, Assaí, Amazon, Mercado Livre",
+            atualizado_em: new Date().toISOString()
+          },
+          { merge: true }
+        );
+      }
+
+      state.pantryId = pantryId;
+      document.getElementById("currentPantryCodeText").textContent = pantryId;
+      subscribeToPantryData(pantryId);
+    });
+
+    // -------------------------------------------------------------------------
+    // SINCRONIZAÇÃO EM TEMPO REAL COM FIRESTORE (/despensas/{codigoDespensa})
+    // -------------------------------------------------------------------------
+    async function subscribeToPantryData(pantryId) {
+      state.unsubscribers.forEach((fn) => fn());
+      state.unsubscribers = [];
+
+      const profileDocRef = doc(db, "despensas", pantryId, "config", "perfil");
+      const unsubProfile = onSnapshot(profileDocRef, (snap) => {
+        if (snap.exists()) {
+          state.pantryProfile = snap.data();
+          const { bairro, cidade_uf, cep, mercados_preferidos } = state.pantryProfile;
+          const locationText =
+            bairro && cidade_uf
+              ? `${bairro} • ${cidade_uf}`
+              : bairro || cidade_uf || "Configure seu endereço para pesquisa regional";
+          document.getElementById("headerSubtitle").textContent = locationText;
+
+          document.getElementById("profileNeighborhood").value = bairro || "";
+          document.getElementById("profileCityUf").value = cidade_uf || "";
+          document.getElementById("profileCep").value = cep || "";
+          document.getElementById("profileMarkets").value =
+            mercados_preferidos || "Carrefour, Pão de Açúcar, Assaí, Amazon, Mercado Livre";
+        }
+      });
+
+      const itemsCol = collection(db, "despensas", pantryId, "inventario");
+      const unsubItems = onSnapshot(itemsCol, (snap) => {
+        state.items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        renderAll();
+      });
+
+      const clCol = collection(db, "despensas", pantryId, "guia_clean_label");
+      const unsubCl = onSnapshot(clCol, (snap) => {
+        state.cleanLabelBrands = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        renderCleanLabel();
+      });
+
+      const dailyDocRef = doc(db, "despensas", pantryId, "dashboard_diario", "hoje");
+      const unsubDaily = onSnapshot(dailyDocRef, (snap) => {
+        if (snap.exists()) {
+          state.dailyData = snap.data();
+        } else {
+          state.dailyData = getDefaultDailyDemo();
+        }
+        renderCartAndRadar();
+      });
+
+      const logsCol = collection(db, "despensas", pantryId, "consumo_logs");
+      const unsubLogs = onSnapshot(logsCol, (snap) => {
+        state.consumptionLogs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        renderConsumptionInsights();
+      });
+
+      state.unsubscribers.push(unsubProfile, unsubItems, unsubCl, unsubDaily, unsubLogs);
+    }
+
+    // -------------------------------------------------------------------------
+    // CARGA DE DADOS INICIAIS GENÉRICOS (OPCIONAL)
+    // -------------------------------------------------------------------------
+    window.loadSampleItems = async function () {
+      if (!state.pantryId) return;
+      if (state.items.length > 0) {
+        showToast("Sua despensa já possui itens cadastrados.");
+        return;
+      }
+
+      const initialItems = [
+        {
+          nome: "Atum Sólido ao Natural",
+          category: "Enlatados",
+          estoque_atual: 3,
+          meta_3m: 12,
+          unidade: "latas",
+          marca_fixa: "",
+          ultima_marca: "Gomes da Costa",
+          validade: "2027-05-18",
+          preco_alvo: 7.80,
+          mercado_sugerido: "Carrefour",
+          preco_atual: 7.49
+        },
+        {
+          nome: "Molho de Tomate Passata",
+          category: "Enlatados",
+          estoque_atual: 6,
+          meta_3m: 15,
+          unidade: "unid",
+          marca_fixa: "",
+          ultima_marca: "Fugini",
+          validade: "2027-03-04",
+          preco_alvo: 2.25,
+          mercado_sugerido: "Amazon",
+          preco_atual: 1.98
+        },
+        {
+          nome: "Sabão Líquido 3L",
+          category: "Limpeza",
+          estoque_atual: 1,
+          meta_3m: 3,
+          unidade: "galões",
+          marca_fixa: "Brilhante",
+          ultima_marca: "Brilhante",
+          validade: "2027-11-20",
+          preco_alvo: 29.90,
+          mercado_sugerido: "Carrefour",
+          preco_atual: 28.90
+        },
+        {
+          nome: "Café Torrado e Moído",
+          category: "Café/Bebidas",
+          estoque_atual: 2,
+          meta_3m: 4,
+          unidade: "pct",
+          marca_fixa: "",
+          ultima_marca: "3 Corações Gourmet",
+          validade: "2027-02-15",
+          preco_alvo: 19.90,
+          mercado_sugerido: "Amazon",
+          preco_atual: 17.90
+        },
+        {
+          nome: "Requeijão Tradicional",
+          category: "Laticínios",
+          estoque_atual: 1,
+          meta_3m: 4,
+          unidade: "potes",
+          marca_fixa: "",
+          ultima_marca: "Crioulo",
+          validade: "2026-12-10",
+          preco_alvo: 7.20,
+          mercado_sugerido: "Pão de Açúcar",
+          preco_atual: 6.99
+        },
+        {
+          nome: "Arroz Integral",
+          category: "Grãos",
+          estoque_atual: 4,
+          meta_3m: 6,
+          unidade: "kg",
+          marca_fixa: "",
+          ultima_marca: "Tio João",
+          validade: "2027-08-09",
+          preco_alvo: 6.80,
+          mercado_sugerido: "Carrefour",
+          preco_atual: 6.75
+        },
+        {
+          nome: "M&M's Chocolate ao Leite",
+          category: "Buff de Felicidade",
+          estoque_atual: 1,
+          meta_3m: 3,
+          unidade: "pct",
+          marca_fixa: "M&M's",
+          ultima_marca: "M&M's",
+          validade: "2027-04-12",
+          preco_alvo: 9.50,
+          mercado_sugerido: "Amazon",
+          preco_atual: 8.49
+        }
+      ];
+
+      for (const item of initialItems) {
+        await addDoc(collection(db, "despensas", state.pantryId, "inventario"), item);
+      }
+
+      if (state.cleanLabelBrands.length === 0) {
+        const defaultBrands = [
+          { nome: "Fugini / Hemmer / Mutti (Passata)", tier: "aprovadas", nota: "Tomate e sal, sem amido modificado" },
+          { nome: "Gomes da Costa / Coqueiro (Ao Natural)", tier: "aprovadas", nota: "Apenas peixe, água e sal" },
+          { nome: "Crioulo / Aviação / Tirolez", tier: "aprovadas", nota: "Requeijão tradicional sem amido" },
+          { nome: "Heinz / Quero (Tradicional)", tier: "atencao", nota: "Conferir rótulo: algumas versões levam amido" },
+          { nome: "Especialidade / Mistura Láctea", tier: "evitar", nota: "Gordura vegetal e espessantes" }
+        ];
+
+        for (const b of defaultBrands) {
+          await addDoc(collection(db, "despensas", state.pantryId, "guia_clean_label"), b);
+        }
+      }
+
+      showToast("Exemplos carregados na despensa.");
+    };
+<!-- ... existing code ... -->
+    window.adjustStock = async function (itemId, delta) {
+      const item = state.items.find((i) => i.id === itemId);
+      if (!item || !state.pantryId) return;
+      const nextStock = Math.max(0, Number(item.estoque_atual || 0) + delta);
+
+      await updateDoc(doc(db, "despensas", state.pantryId, "inventario", itemId), {
+        estoque_atual: nextStock
+      });
+
+      if (delta < 0) {
+        await addDoc(collection(db, "despensas", state.pantryId, "consumo_logs"), {
+          itemId,
+          nome: item.nome,
+          category: item.category,
+          qty: Math.abs(delta),
+          date: new Date().toISOString()
+        });
+      }
+    };
+<!-- ... existing code ... -->
+      for (const item of cartItems) {
+        const targetMeta = Math.max(Number(item.estoque_atual), Number(item.meta_3m));
+        await updateDoc(doc(db, "despensas", state.pantryId, "inventario", item.id), {
+          estoque_atual: targetMeta
+        });
+      }
+<!-- ... existing code ... -->
+      await addDoc(collection(db, "despensas", state.pantryId, "guia_clean_label"), {
+        nome,
+        tier,
+        nota
+      });
+
+      document.getElementById("clBrandName").value = "";
+      document.getElementById("clBrandNote").value = "";
+      showToast("Marca adicionada ao guia.");
+    };
+
+    window.removeCleanLabelBrand = async function (brandId) {
+      if (!state.pantryId) return;
+      await deleteDoc(doc(db, "despensas", state.pantryId, "guia_clean_label", brandId));
+    };
+<!-- ... existing code ... -->
+      if (editId) {
+        await updateDoc(doc(db, "despensas", state.pantryId, "inventario", editId), payload);
+        showToast("Item atualizado.");
+      } else {
+        await addDoc(collection(db, "despensas", state.pantryId, "inventario"), payload);
+        showToast("Item adicionado ao inventário.");
+      }
+
+      closeItemModal();
+    };
+
+    window.deleteCurrentItem = async function () {
+      const editId = document.getElementById("editItemId").value;
+      if (!editId || !state.pantryId) return;
+      await deleteDoc(doc(db, "despensas", state.pantryId, "inventario", editId));
+      closeItemModal();
+      showToast("Item removido.");
+    };
+<!-- ... existing code ... -->
+          await updateDoc(doc(db, "despensas", state.pantryId, "inventario", match.id), {
+            estoque_atual: Number(match.estoque_atual || 0) + qty,
+            validade: expiryPart || match.validade || "",
+            preco_alvo: newTarget
+          });
+
+          if (price > 0) {
+            await addDoc(collection(db, "despensas", state.pantryId, "historico_precos"), {
+              item_id: match.id,
+              nome: match.nome,
+              marca: match.marca_fixa || match.ultima_marca || "",
+              preco_unitario: price,
+              data: new Date().toISOString()
+            });
+          }
+          updatedCount++;
+        }
+      }
+<!-- ... existing code ... -->
+    window.savePantryProfile = async function (e) {
+      e.preventDefault();
+      if (!state.pantryId) return;
+      const bairro = document.getElementById("profileNeighborhood").value.trim();
+      const cidade_uf = document.getElementById("profileCityUf").value.trim();
+      const cep = document.getElementById("profileCep").value.trim();
+      const mercados_preferidos = document.getElementById("profileMarkets").value.trim();
+
+      await setDoc(
+        doc(db, "despensas", state.pantryId, "config", "perfil"),
+        {
+          codigo_despensa: state.pantryId,
+          bairro,
+          cidade_uf,
+          cep,
+          mercados_preferidos,
+          atualizado_em: new Date().toISOString()
+        },
+        { merge: true }
+      );
+
+      closeShareModal();
+      showToast("Endereço e mercados salvos.");
+    };
+
+    window.switchPantryByCode = async function (e) {
+      e.preventDefault();
+      if (!state.user) return;
+      const newCode = document.getElementById("joinPantryInput").value.trim().toUpperCase();
+      if (!newCode) return;
+
+      await setDoc(
+        doc(db, "users", state.user.uid),
+        { pantryId: newCode, updatedAt: new Date().toISOString() },
+        { merge: true }
+      );
+      state.pantryId = newCode;
+      document.getElementById("currentPantryCodeText").textContent = newCode;
+      closeShareModal();
+      subscribeToPantryData(newCode);
+      showToast("Conectado à despensa compartilhada.");
+    };
+  </script>
+</body>
+</html>
