@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="
+    default-src 'self';
+    script-src 'self' https://www.gstatic.com https://apis.google.com;
+    style-src 'self' https://fonts.googleapis.com;
+    font-src https://fonts.gstatic.com;
+    img-src 'self' data: https:;
+    connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://apis.google.com https://www.gstatic.com;
+    frame-src https://planejamento-despensa.firebaseapp.com https://accounts.google.com https://apis.google.com;
+    object-src 'none';
+    base-uri 'self';
+    form-action 'self'" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#2D4F3E" />
+  <title>Organizador de Despensa</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Lora:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- TELA DE ENTRADA -->
+  <main id="authScreen" class="center-screen">
+    <div class="auth-card">
+      <div class="auth-head">
+        <div class="row-between">
+          <span class="eyebrow">Reserva &amp; Abastecimento</span>
+          <span id="connPill" class="pill pill-dark">Conectando…</span>
+        </div>
+        <h1>Organizador de Despensa</h1>
+        <p>Estoque em FIFO, compras do dia, marmitas e receitas da casa — dividido com quem mora com você.</p>
+      </div>
+      <div class="auth-body">
+        <button type="button" class="btn btn-primary btn-block" data-act="login-google">Entrar com Google</button>
+        <form id="emailForm" class="stack-sm">
+          <div class="row-between">
+            <span class="muted small">Ou com e-mail e senha</span>
+            <div class="seg">
+              <button type="button" class="seg-btn active" data-act="auth-mode" data-mode="login">Entrar</button>
+              <button type="button" class="seg-btn" data-act="auth-mode" data-mode="register">Criar conta</button>
+            </div>
+          </div>
+          <div class="grid-3">
+            <input id="authEmail" type="email" required autocomplete="email" placeholder="seu@email.com" />
+            <input id="authPassword" type="password" required minlength="8" autocomplete="current-password" placeholder="Senha (mín. 8)" />
+            <button type="submit" id="authSubmit" class="btn btn-dark">Entrar</button>
+          </div>
+          <input id="authName" type="text" class="hidden" maxlength="40" placeholder="Seu nome (como aparece para a casa)" />
+          <p id="authMsg" class="alert hidden"></p>
+        </form>
+        <div class="divider"></div>
+        <button type="button" class="btn btn-ghost btn-block" data-act="demo">Testar no modo demonstração (nada é salvo)</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- ESCOLHA DE DESPENSA -->
+  <main id="pantryScreen" class="center-screen hidden">
+    <div class="auth-card">
+      <div class="auth-head">
+        <div class="row-between">
+          <span class="eyebrow">Olá, <span id="helloName"></span></span>
+          <button type="button" class="link-light small" data-act="logout">Sair</button>
+        </div>
+        <h1>Suas despensas</h1>
+      </div>
+      <div class="auth-body stack">
+        <div id="pantryList" class="stack-sm"></div>
+        <div class="divider"></div>
+        <form id="joinForm" class="stack-sm">
+          <label class="label">Recebeu um convite?</label>
+          <div class="row">
+            <input id="joinCode" type="text" required autocomplete="off" spellcheck="false" placeholder="Cole o código do convite" />
+            <button type="submit" class="btn btn-dark">Entrar</button>
+          </div>
+        </form>
+        <div class="divider"></div>
+        <form id="createForm" class="stack-sm">
+          <label class="label">Criar uma despensa nova</label>
+          <input id="cNome" type="text" required maxlength="40" placeholder="Nome (ex.: Casa Bia &amp; Bruno)" />
+          <div class="grid-3">
+            <input id="cBairro" type="text" maxlength="40" placeholder="Bairro" />
+            <input id="cCidade" type="text" maxlength="40" placeholder="Cidade / UF" />
+            <input id="cCep" type="text" maxlength="9" inputmode="numeric" placeholder="CEP" />
+          </div>
+          <button type="submit" class="btn btn-primary">Criar despensa</button>
+        </form>
+      </div>
+    </div>
+  </main>
+
+  <!-- APP -->
+  <div id="appShell" class="hidden">
+    <header class="app-header">
+      <div class="wrap">
+        <div class="header-top">
+          <div>
+            <h1 id="pantryTitle" class="app-title"></h1>
+            <div class="muted small" id="pantrySub"></div>
+          </div>
+          <div class="row wrap-row">
+            <button type="button" class="btn btn-primary" data-act="voice-open">🎤 Falar</button>
+            <button type="button" class="btn btn-outline" data-act="item-new">+ Item</button>
+            <button type="button" class="btn btn-outline" data-act="settings">Ajustes</button>
+            <button type="button" class="btn btn-ghost" data-act="switch-pantry">Trocar</button>
+          </div>
+        </div>
+        <div id="fifoBanner" class="banner hidden"></div>
+        <nav class="tabs" role="tablist">
+          <button type="button" class="tab" data-act="tab" data-tab="estoque">Estoque</button>
+          <button type="button" class="tab" data-act="tab" data-tab="compras">Compras <span id="cartBadge" class="badge">0</span></button>
+          <button type="button" class="tab" data-act="tab" data-tab="prontos">Prontos</button>
+          <button type="button" class="tab" data-act="tab" data-tab="receitas">Receitas</button>
+          <button type="button" class="tab" data-act="tab" data-tab="guia">Guia</button>
+        </nav>
+      </div>
+    </header>
+    <main class="wrap content" id="tabContent"></main>
+  </div>
+
+  <!-- MODAL GENÉRICO -->
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-box" id="modalBox"></div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

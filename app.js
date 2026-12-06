@@ -1,0 +1,1584 @@
+// Organizador de Despensa — app.js
+// Sem IA: voz pelo reconhecimento do próprio navegador e comandos interpretados por regras.
+// Segurança: todo texto que vem do banco (de outros membros ou do agente) passa por esc()/safeUrl().
+import { CATALOGO, CATEGORIAS } from "./catalogo.js";
+
+// A apiKey do Firebase não é segredo: quem protege os dados são as regras do Firestore (firestore.rules).
+const firebaseConfig = {
+  apiKey: "AIzaSyCstQnzclXYAt4lZC-QHUWqPqCyrmGt-LQ",
+  authDomain: "planejamento-despensa.firebaseapp.com",
+  projectId: "planejamento-despensa",
+  storageBucket: "planejamento-despensa.firebasestorage.app",
+  messagingSenderId: "785937846651",
+  appId: "1:785937846651:web:3cc22440933293f2bdadde"
+};
+const FB_VERSION = "10.12.5";
+
+// ============================================================================
+// UTILITÁRIOS
+// ============================================================================
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const safeUrl = (u) => {
+  try {
+    const x = new URL(String(u));
+    return x.protocol === "https:" ? x.href : "";
+  } catch {
+    return "";
+  }
+};
+const norm = (s) => String(s ?? "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
+const clamp = (s, n) => String(s ?? "").trim().slice(0, n);
+const num = (v, def = 0) => {
+  const n = Number(String(v ?? "").replace(",", "."));
+  return Number.isFinite(n) ? n : def;
+};
+const round2 = (n) => Math.round(n * 100) / 100;
+const nowISO = () => new Date().toISOString();
+const todayISO = () => {
+  const d = new Date();
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 10);
+};
+const addDaysISO = (days, fromISO) => {
+  const d = fromISO ? new Date(fromISO + "T12:00:00") : new Date();
+  d.setDate(d.getDate() + Math.round(days));
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 10);
+};
+const daysUntil = (iso) => {
+  if (!iso) return Infinity;
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  return Math.round((new Date(iso + "T00:00:00") - t) / 86400000);
+};
+const fmtDate = (iso) => {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return "—";
+  const [y, m, d] = iso.slice(0, 10).split("-");
+  return `${d}/${m}/${y}`;
+};
+const fmtDateTime = (iso) => {
+  const d = new Date(iso);
+  return isNaN(d) ? "—" : d.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+};
+const brl = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? "—" : Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }));
+const fmtNum = (n) => Number(n || 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 });
+const randomCode = (len = 20) => {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789"; // sem 0/o/1/l/i
+  const bytes = crypto.getRandomValues(new Uint8Array(len));
+  return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+};
+const clone = (o) => (o === undefined ? undefined : JSON.parse(JSON.stringify(o)));
+
+function toast(msg, isError = false) {
+  const el = $("#toast");
+  el.textContent = msg;
+  el.className = "toast" + (isError ? " error" : "");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.add("hidden"), isError ? 6000 : 3500);
+}
+function reportErr(err) {
+  console.warn(err);
+  const code = err?.code || "";
+  const msg = code === "permission-denied"
+    ? "Sem permissão para isso nesta despensa."
+    : err?.message && err.message.length < 140 ? err.message : "Algo deu errado. Tente de novo.";
+  toast(msg, true);
+}
+
+// ============================================================================
+// REGRAS DE NEGÓCIO
+// ============================================================================
+const ONDE_COMPRAR = ["Mercado", "Swift", "Amazon", "Feira / Hortifrúti", "Outro"];
+
+function tipoAuto(item) {
+  if (item.armazenamento === "geladeira") return "recorrente";
+  return num(item.validadeDias) >= 60 ? "despensa" : "recorrente";
+}
+const tipoDe = (item) => (item.tipo === "despensa" || item.tipo === "recorrente" ? item.tipo : tipoAuto(item));
+
+function semanasMeta(item) {
+  if (item.metaModo === "semanas") return num(item.metaSemanas);
+  return num(state.pantry?.metaPadraoSemanas, 12);
+}
+function metaDe(item) {
+  if (item.metaModo === "fixa") return num(item.metaFixa);
+  return Math.ceil(num(item.consumoSemanal) * semanasMeta(item) * 2) / 2;
+}
+
+function statusDe(item) {
+  if (item.categoria === "Buff de Felicidade") {
+    if (tipoDe(item) === "recorrente" ? item.estado === "acabou" : num(item.estoque) <= 0) return { code: "promo", label: "Opcional" };
+    return { code: "ok", label: "Tem" };
+  }
+  if (tipoDe(item) === "recorrente") {
+    if (item.estado === "acabou") return { code: "comprar", label: "Acabou" };
+    if (item.naLista) return { code: "lista", label: "Na lista" };
+    if (item.estado === "acabando") return { code: "promo", label: "Acabando" };
+    return { code: "ok", label: "Tem" };
+  }
+  if (!item.conferido) return { code: "conferir", label: "Conferir estoque" };
+  const e = num(item.estoque);
+  const meta = metaDe(item);
+  if (meta <= 0) {
+    if (e <= 0) return { code: "comprar", label: "Precisa comprar" };
+    return item.naLista ? { code: "lista", label: "Na lista" } : { code: "ok", label: "Tem" };
+  }
+  if (e <= meta / 3) return { code: "comprar", label: "Precisa comprar" };
+  if (item.naLista) return { code: "lista", label: "Na lista" };
+  if (e <= meta / 2) return { code: "promo", label: "Esperar promoção" };
+  return { code: "ok", label: "Abastecido" };
+}
+const noCarrinho = (item) => ["comprar", "lista"].includes(statusDe(item).code);
+function qtdSugerida(item) {
+  if (tipoDe(item) === "recorrente") return 1;
+  const falta = metaDe(item) - num(item.estoque);
+  return Math.max(1, Math.ceil(falta));
+}
+
+function consumirLotes(lotes, qtd) {
+  let resto = qtd;
+  const ord = (lotes || []).map((l) => ({ ...l })).sort((a, b) => (a.validade || "9999").localeCompare(b.validade || "9999"));
+  for (const l of ord) {
+    if (resto <= 0) break;
+    const tira = Math.min(num(l.qtd), resto);
+    l.qtd = round2(num(l.qtd) - tira);
+    resto = round2(resto - tira);
+  }
+  return ord.filter((l) => num(l.qtd) > 0);
+}
+const loteMaisProximo = (item) => (item.lotes || []).filter((l) => l.validade && num(l.qtd) > 0).sort((a, b) => a.validade.localeCompare(b.validade))[0] || null;
+
+function ultimoPreco(itemId) {
+  return state.historico.find((h) => h.itemId === itemId) || null; // histórico vem ordenado do mais novo
+}
+
+const quem = () => state.user?.displayName || "Alguém";
+const carimbo = () => ({ atualizadoEm: nowISO(), atualizadoPor: quem() });
+
+// Monta um item novo (do catálogo ou em branco) com o formato padrão do banco.
+function novoItem(base = {}) {
+  return {
+    nome: clamp(base.nome || "Item", 80),
+    categoria: base.categoria || "Outros",
+    tipo: base.tipo || "auto",
+    armazenamento: base.armazenamento || "ambiente",
+    validadeDias: num(base.validadeDias, 30),
+    unidade: clamp(base.unidade || "unid", 20),
+    consumoSemanal: num(base.consumoSemanal, 0),
+    metaModo: base.metaModo || "padrao",
+    metaSemanas: base.metaSemanas ?? null,
+    metaFixa: base.metaFixa ?? null,
+    estoque: num(base.estoque, 0),
+    conferido: !!base.conferido,
+    lotes: base.lotes || [],
+    estado: base.estado || "tem",
+    naLista: !!base.naLista,
+    marcaFixa: clamp(base.marcaFixa, 60),
+    criterio: clamp(base.criterio, 300),
+    ondeComprar: base.ondeComprar || "Mercado",
+    precoAlvo: base.precoAlvo ?? null,
+    dica: clamp(base.dica, 300),
+    catalogoId: base.catalogoId || null,
+    criadoEm: nowISO(),
+    ...carimbo()
+  };
+}
+
+// ============================================================================
+// CAMADA DE DADOS — Firebase (nuvem) ou memória (demonstração)
+// ============================================================================
+let fb = null;
+async function loadFirebase() {
+  if (fb) return fb;
+  const base = `https://www.gstatic.com/firebasejs/${FB_VERSION}`;
+  const [appMod, a, fs] = await Promise.all([
+    import(`${base}/firebase-app.js`),
+    import(`${base}/firebase-auth.js`),
+    import(`${base}/firebase-firestore.js`)
+  ]);
+  const app = appMod.initializeApp(firebaseConfig);
+  fb = { auth: a.getAuth(app), db: fs.getFirestore(app), a, fs };
+  return fb;
+}
+
+function createFirebaseStore(fbUser) {
+  const { db, fs } = fb;
+  const P = (pid) => fs.doc(db, "despensas", pid);
+  const C = (pid, col) => fs.collection(db, "despensas", pid, col);
+  const D = (pid, col, id) => fs.doc(db, "despensas", pid, col, id);
+  const user = { uid: fbUser.uid, displayName: fbUser.displayName || (fbUser.email || "").split("@")[0] || "Membro" };
+  return {
+    mode: "cloud",
+    user,
+    watchMyPantries(cb) {
+      const q = fs.query(fs.collection(db, "despensas"), fs.where("membros", "array-contains", user.uid));
+      return fs.onSnapshot(q, (s) => cb(s.docs.map((d) => ({ id: d.id, ...d.data() }))), reportErr);
+    },
+    async createPantry(doc) {
+      const ref = fs.doc(fs.collection(db, "despensas"));
+      await fs.setDoc(ref, doc);
+      return ref.id;
+    },
+    watchPantry(pid, cb) {
+      return fs.onSnapshot(P(pid), (s) => cb(s.exists() ? { id: s.id, ...s.data() } : null), (e) => { reportErr(e); cb(null); });
+    },
+    updatePantry: (pid, patch) => fs.updateDoc(P(pid), patch),
+    watchCol(pid, col, cb, opts = {}) {
+      let q = C(pid, col);
+      if (opts.orderBy) q = fs.query(q, fs.orderBy(opts.orderBy, opts.dir || "asc"), fs.limit(opts.limit || 500));
+      return fs.onSnapshot(q, (s) => cb(s.docs.map((d) => ({ id: d.id, ...d.data() }))), reportErr);
+    },
+    watchDoc(pid, col, id, cb) {
+      return fs.onSnapshot(D(pid, col, id), (s) => cb(s.exists() ? s.data() : null), () => cb(null));
+    },
+    async add(pid, col, obj) { return (await fs.addDoc(C(pid, col), obj)).id; },
+    set: (pid, col, id, obj) => fs.setDoc(D(pid, col, id), obj),
+    update: (pid, col, id, patch) => fs.updateDoc(D(pid, col, id), patch),
+    remove: (pid, col, id) => fs.deleteDoc(D(pid, col, id)),
+    transact(pid, col, id, fn) {
+      const ref = D(pid, col, id);
+      return fs.runTransaction(db, async (tx) => {
+        const s = await tx.get(ref);
+        if (!s.exists()) throw new Error("Esse registro não existe mais.");
+        const next = fn(s.data());
+        if (next === null) tx.delete(ref);
+        else tx.set(ref, next);
+      });
+    },
+    async createInvite(pid) {
+      const code = randomCode(20);
+      await fs.setDoc(fs.doc(db, "convites", code), {
+        despensaId: pid,
+        criadoPor: user.uid,
+        usado: false,
+        expiraEm: fs.Timestamp.fromDate(new Date(Date.now() + 7 * 86400000))
+      });
+      return code;
+    },
+    async joinWithInvite(code, nome) {
+      const cRef = fs.doc(db, "convites", code);
+      const snap = await fs.getDoc(cRef);
+      if (!snap.exists()) throw new Error("Convite não encontrado.");
+      const inv = snap.data();
+      if (inv.usado) throw new Error("Esse convite já foi usado.");
+      if (inv.expiraEm?.toDate && inv.expiraEm.toDate() < new Date()) throw new Error("Esse convite expirou. Peça um novo.");
+      const b = fs.writeBatch(db);
+      b.update(P(inv.despensaId), {
+        membros: fs.arrayUnion(user.uid),
+        [`membrosInfo.${user.uid}`]: { nome: clamp(nome, 40) },
+        ultimoConvite: code
+      });
+      b.update(cRef, { usado: true, usadoPor: user.uid });
+      await b.commit();
+      return inv.despensaId;
+    },
+    leavePantry: (pid) => fs.updateDoc(P(pid), { membros: fs.arrayRemove(user.uid), [`membrosInfo.${user.uid}`]: fs.deleteField() }),
+    removeMember: (pid, uid) => fs.updateDoc(P(pid), { membros: fs.arrayRemove(uid), [`membrosInfo.${uid}`]: fs.deleteField() }),
+    signOut: () => fb.a.signOut(fb.auth)
+  };
+}
+
+function createMemoryStore() {
+  const user = { uid: "demo-" + randomCode(8), displayName: "Você (demo)" };
+  const pantries = {}; // id -> { doc, cols: { col: { id: obj } } }
+  const invites = {};
+  const listeners = new Set();
+  const notify = () => queueMicrotask(() => listeners.forEach((f) => f()));
+  const listen = (f) => { listeners.add(f); f(); return () => listeners.delete(f); };
+  const colOf = (pid, col) => ((pantries[pid].cols[col] ||= {}));
+  return {
+    mode: "demo",
+    user,
+    watchMyPantries: (cb) => listen(() => cb(Object.entries(pantries).filter(([, p]) => p.doc.membros.includes(user.uid)).map(([id, p]) => ({ id, ...clone(p.doc) })))),
+    async createPantry(doc) { const id = randomCode(20); pantries[id] = { doc: clone(doc), cols: {} }; notify(); return id; },
+    watchPantry: (pid, cb) => listen(() => cb(pantries[pid] ? { id: pid, ...clone(pantries[pid].doc) } : null)),
+    async updatePantry(pid, patch) { Object.assign(pantries[pid].doc, clone(patch)); notify(); },
+    watchCol(pid, col, cb, opts = {}) {
+      return listen(() => {
+        if (!pantries[pid]) return cb([]);
+        let arr = Object.entries(colOf(pid, col)).map(([id, o]) => ({ id, ...clone(o) }));
+        if (opts.orderBy) {
+          arr.sort((a, b) => String(a[opts.orderBy]).localeCompare(String(b[opts.orderBy])));
+          if (opts.dir === "desc") arr.reverse();
+          arr = arr.slice(0, opts.limit || 500);
+        }
+        cb(arr);
+      });
+    },
+    watchDoc: (pid, col, id, cb) => listen(() => cb(pantries[pid] ? clone(colOf(pid, col)[id]) ?? null : null)),
+    async add(pid, col, obj) { const id = randomCode(16); colOf(pid, col)[id] = clone(obj); notify(); return id; },
+    async set(pid, col, id, obj) { colOf(pid, col)[id] = clone(obj); notify(); },
+    async update(pid, col, id, patch) { Object.assign(colOf(pid, col)[id], clone(patch)); notify(); },
+    async remove(pid, col, id) { delete colOf(pid, col)[id]; notify(); },
+    async transact(pid, col, id, fn) {
+      const cur = colOf(pid, col)[id];
+      if (!cur) throw new Error("Esse registro não existe mais.");
+      const next = fn(clone(cur));
+      if (next === null) delete colOf(pid, col)[id]; else colOf(pid, col)[id] = clone(next);
+      notify();
+    },
+    async createInvite(pid) { const code = randomCode(20); invites[code] = { despensaId: pid, usado: false }; return code; },
+    async joinWithInvite(code) {
+      const inv = invites[code];
+      if (!inv) throw new Error("No modo demonstração os convites só funcionam dentro desta aba.");
+      throw new Error("Você já é membro desta despensa (demonstração).");
+    },
+    async leavePantry() { throw new Error("No modo demonstração não dá para sair."); },
+    async removeMember(pid, uid) { pantries[pid].doc.membros = pantries[pid].doc.membros.filter((m) => m !== uid); notify(); },
+    async signOut() {}
+  };
+}
+
+// ============================================================================
+// ESTADO
+// ============================================================================
+const state = {
+  store: null,
+  user: null,
+  authMode: "login",
+  pantries: [],
+  pantryId: null,
+  pantry: null,
+  itens: [],
+  prontos: [],
+  receitas: [],
+  rotulos: [],
+  historico: [],
+  dashboard: null,
+  tab: "estoque",
+  filtroTipo: "todos",
+  filtroCat: "",
+  busca: "",
+  unsub: [],
+  unsubPantries: null
+};
+
+function show(screen) {
+  for (const id of ["authScreen", "pantryScreen", "appShell"]) $("#" + id).classList.toggle("hidden", id !== screen);
+}
+
+// ============================================================================
+// AUTENTICAÇÃO
+// ============================================================================
+async function boot() {
+  const params = new URLSearchParams(location.search);
+  const convite = params.get("convite");
+  if (convite && /^[a-z0-9]{16,40}$/.test(convite)) {
+    try { sessionStorage.setItem("convitePendente", convite); } catch {}
+    history.replaceState(null, "", location.pathname);
+  }
+  try {
+    await loadFirebase();
+    $("#connPill").textContent = "Pronto";
+    fb.a.onAuthStateChanged(fb.auth, (u) => {
+      if (u && !state.store) startSession(createFirebaseStore(u));
+    });
+  } catch (e) {
+    console.warn("Firebase indisponível", e);
+    $("#connPill").textContent = "Sem conexão";
+  }
+}
+
+function authMsg(text) {
+  const el = $("#authMsg");
+  el.textContent = text;
+  el.classList.toggle("hidden", !text);
+}
+function authErrorText(err) {
+  const c = err?.code || "";
+  if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found")) return "E-mail ou senha incorretos.";
+  if (c.includes("email-already-in-use")) return "Esse e-mail já tem conta. Use Entrar.";
+  if (c.includes("weak-password")) return "Senha fraca: use pelo menos 8 caracteres.";
+  if (c.includes("unauthorized-domain")) return "Este endereço ainda não está autorizado no Firebase (Authentication › Settings › Authorized domains).";
+  if (c.includes("operation-not-allowed")) return "Esse tipo de login não está ativado no Firebase.";
+  if (c.includes("popup-closed")) return "";
+  if (c.includes("too-many-requests")) return "Muitas tentativas. Espere alguns minutos.";
+  return "Não foi possível entrar agora.";
+}
+
+async function loginGoogle() {
+  authMsg("");
+  if (!fb) return authMsg("Login indisponível agora (sem conexão com o Firebase).");
+  try {
+    await fb.a.signInWithPopup(fb.auth, new fb.a.GoogleAuthProvider());
+  } catch (e) {
+    authMsg(authErrorText(e));
+  }
+}
+
+async function loginEmail(ev) {
+  ev.preventDefault();
+  authMsg("");
+  if (!fb) return authMsg("Login indisponível agora (sem conexão com o Firebase).");
+  const email = $("#authEmail").value.trim();
+  const senha = $("#authPassword").value;
+  try {
+    if (state.authMode === "register") {
+      const nome = clamp($("#authName").value, 40);
+      if (!nome) return authMsg("Diga seu nome para a casa saber quem mexeu.");
+      const cred = await fb.a.createUserWithEmailAndPassword(fb.auth, email, senha);
+      await fb.a.updateProfile(cred.user, { displayName: nome });
+      if (state.store) state.store.user.displayName = nome;
+      if (state.user) state.user.displayName = nome;
+      $("#helloName").textContent = nome;
+    } else {
+      await fb.a.signInWithEmailAndPassword(fb.auth, email, senha);
+    }
+  } catch (e) {
+    authMsg(authErrorText(e));
+  }
+}
+
+function setAuthMode(mode) {
+  state.authMode = mode;
+  $$("[data-act=auth-mode]").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+  $("#authSubmit").textContent = mode === "register" ? "Criar conta" : "Entrar";
+  $("#authName").classList.toggle("hidden", mode !== "register");
+  $("#authPassword").setAttribute("autocomplete", mode === "register" ? "new-password" : "current-password");
+}
+
+function startSession(store) {
+  state.store = store;
+  state.user = store.user;
+  $("#helloName").textContent = state.user.displayName;
+  show("pantryScreen");
+  state.unsubPantries?.();
+  state.unsubPantries = store.watchMyPantries((list) => {
+    state.pantries = list;
+    renderPantryList();
+  });
+  let pend = null;
+  try { pend = sessionStorage.getItem("convitePendente"); } catch {}
+  if (pend) $("#joinCode").value = pend;
+  let last = null;
+  try { last = localStorage.getItem("despensa_ultima"); } catch {}
+  if (last && store.mode === "cloud" && !pend) setTimeout(() => { if (state.pantries.some((p) => p.id === last)) openPantry(last); }, 600);
+}
+
+async function logout() {
+  try { await state.store?.signOut(); } catch {}
+  try {
+    localStorage.removeItem("despensa_ultima");
+    sessionStorage.clear();
+  } catch {}
+  location.reload(); // descarta tudo que está em memória
+}
+
+// ============================================================================
+// DESPENSAS
+// ============================================================================
+function renderPantryList() {
+  const el = $("#pantryList");
+  if (!state.pantries.length) {
+    el.innerHTML = `<p class="muted small">Você ainda não participa de nenhuma despensa. Crie uma ou entre com um convite.</p>`;
+    return;
+  }
+  el.innerHTML = state.pantries.map((p) => `
+    <div class="pantry-row">
+      <div>
+        <div class="strong">${esc(p.nome)}</div>
+        <div class="muted small">${esc([p.perfil?.bairro, p.perfil?.cidade_uf].filter(Boolean).join(" • "))} · ${(p.membros || []).length} membro(s)</div>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" data-act="open-pantry" data-id="${esc(p.id)}">Abrir</button>
+    </div>`).join("");
+}
+
+async function createPantry(ev) {
+  ev.preventDefault();
+  const nome = clamp($("#cNome").value, 40);
+  if (!nome) return;
+  const doc = {
+    nome,
+    dono: state.user.uid,
+    membros: [state.user.uid],
+    membrosInfo: { [state.user.uid]: { nome: clamp(state.user.displayName, 40) } },
+    perfil: { bairro: clamp($("#cBairro").value, 40), cidade_uf: clamp($("#cCidade").value, 40), cep: clamp($("#cCep").value, 9) },
+    metaPadraoSemanas: 12,
+    agente: null,
+    criadoEm: nowISO()
+  };
+  try {
+    const id = await state.store.createPantry(doc);
+    // regras de rótulo genéricas (sem afirmar nada sobre marcas específicas)
+    await state.store.add(id, "guia_rotulos", { nome: "Requeijão 'especialidade láctea' ou 'mistura'", tier: "evitar", nota: "Costuma levar amido e gordura vegetal.", origem: "padrão", ...carimbo() });
+    await state.store.add(id, "guia_rotulos", { nome: "Molho de tomate com amido modificado ou espessante", tier: "evitar", nota: "Prefira só tomate, sal e açúcar.", origem: "padrão", ...carimbo() });
+    $("#createForm").reset();
+    await openPantry(id);
+    openCatalogModal(true);
+  } catch (e) {
+    reportErr(e);
+  }
+}
+
+async function joinPantry(ev) {
+  ev.preventDefault();
+  const code = norm($("#joinCode").value).replace(/[^a-z0-9]/g, "");
+  if (code.length < 16) return toast("Código de convite inválido.", true);
+  try {
+    const id = await state.store.joinWithInvite(code, state.user.displayName);
+    try { sessionStorage.removeItem("convitePendente"); } catch {}
+    $("#joinCode").value = "";
+    toast("Pronto! Você entrou na despensa.");
+    await openPantry(id);
+  } catch (e) {
+    reportErr(e);
+  }
+}
+
+async function openPantry(pid) {
+  closePantry();
+  state.pantryId = pid;
+  try { localStorage.setItem("despensa_ultima", pid); } catch {}
+  const s = state.store;
+  state.unsub.push(
+    s.watchPantry(pid, (p) => {
+      if (!p || !(p.membros || []).includes(state.user.uid)) {
+        if (state.pantryId === pid) { toast("Você não tem mais acesso a essa despensa.", true); goPantries(); }
+        return;
+      }
+      state.pantry = p;
+      renderHeader();
+      renderTab();
+    }),
+    s.watchCol(pid, "itens", (a) => { state.itens = a.sort((x, y) => x.nome.localeCompare(y.nome)); renderHeader(); renderTab(); }),
+    s.watchCol(pid, "prontos", (a) => { state.prontos = a; renderHeader(); renderTab(); }),
+    s.watchCol(pid, "receitas", (a) => { state.receitas = a.sort((x, y) => x.nome.localeCompare(y.nome)); renderTab(); }),
+    s.watchCol(pid, "guia_rotulos", (a) => { state.rotulos = a; renderTab(); }),
+    s.watchCol(pid, "historico_precos", (a) => { state.historico = a; renderTab(); }, { orderBy: "data", dir: "desc", limit: 300 }),
+    s.watchDoc(pid, "dashboard_diario", "hoje", (d) => { state.dashboard = d; renderTab(); })
+  );
+  show("appShell");
+  setTab(state.tab);
+}
+
+function closePantry() {
+  state.unsub.forEach((u) => { try { u(); } catch {} });
+  state.unsub = [];
+  Object.assign(state, { pantryId: null, pantry: null, itens: [], prontos: [], receitas: [], rotulos: [], historico: [], dashboard: null });
+}
+function goPantries() {
+  closePantry();
+  closeModal();
+  show("pantryScreen");
+}
+
+// ============================================================================
+// CABEÇALHO E ABAS
+// ============================================================================
+function renderHeader() {
+  if (!state.pantry) return;
+  const p = state.pantry;
+  $("#pantryTitle").textContent = p.nome;
+  const meta = num(p.metaPadraoSemanas, 12);
+  $("#pantrySub").textContent = [p.perfil?.bairro, p.perfil?.cidade_uf].filter(Boolean).join(" • ") +
+    ` · Reserva padrão: ${meta ? meta + " semanas" : "sem reserva"}` + (state.store.mode === "demo" ? " · DEMONSTRAÇÃO (nada é salvo)" : "");
+  $("#cartBadge").textContent = state.itens.filter(noCarrinho).length;
+
+  const alertas = [];
+  for (const it of state.itens) {
+    const l = loteMaisProximo(it);
+    if (l && daysUntil(l.validade) <= 7) alertas.push(`${it.nome} (${fmtDate(l.validade)})`);
+  }
+  for (const pr of state.prontos) {
+    if (num(pr.porcoes) > 0 && daysUntil(pr.validadeAte) <= 7) alertas.push(`${pr.nome} — marmita (${fmtDate(pr.validadeAte)})`);
+  }
+  const b = $("#fifoBanner");
+  b.classList.toggle("hidden", !alertas.length);
+  b.innerHTML = alertas.length ? `<strong>Usar primeiro (vence em até 7 dias):</strong> ${esc(alertas.join(" • "))}` : "";
+}
+
+function setTab(tab) {
+  state.tab = tab;
+  $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === tab));
+  renderTab();
+}
+
+function renderTab() {
+  if (!state.pantry) return;
+  // não redesenha enquanto alguém digita num campo da aba (evita perder o foco)
+  const ae = document.activeElement;
+  if (ae && $("#tabContent").contains(ae) && ["INPUT", "SELECT", "TEXTAREA"].includes(ae.tagName)) {
+    state._pendingRender = true;
+    return;
+  }
+  state._pendingRender = false;
+  const fn = { estoque: renderEstoque, compras: renderCompras, prontos: renderProntos, receitas: renderReceitas, guia: renderGuia }[state.tab];
+  $("#tabContent").innerHTML = fn ? fn() : "";
+}
+document.addEventListener("focusout", () => setTimeout(() => { if (state._pendingRender) renderTab(); }, 0));
+
+const pillHtml = (st) => `<span class="pill pill-${esc(st.code)}">${esc(st.label)}</span>`;
+
+// ---------------------------------------------------------------- ESTOQUE
+function renderEstoque() {
+  const q = norm(state.busca);
+  const lista = state.itens.filter((it) => {
+    if (state.filtroTipo !== "todos" && tipoDe(it) !== state.filtroTipo) return false;
+    if (state.filtroCat && it.categoria !== state.filtroCat) return false;
+    if (q && !norm(`${it.nome} ${it.marcaFixa}`).includes(q)) return false;
+    return true;
+  });
+  const recorrentes = lista.filter((i) => tipoDe(i) === "recorrente");
+  const despensa = lista.filter((i) => tipoDe(i) === "despensa");
+
+  const filtros = `
+    <div class="filters">
+      ${["todos", "despensa", "recorrente"].map((t) => `<button type="button" class="chip ${state.filtroTipo === t ? "active" : ""}" data-act="filtro-tipo" data-v="${t}">${{ todos: "Todos", despensa: "Despensa", recorrente: "Recorrentes" }[t]}</button>`).join("")}
+      <select data-change="filtro-cat"><option value="">Todas as categorias</option>${CATEGORIAS.map((c) => `<option ${state.filtroCat === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      <input type="search" data-input="busca" placeholder="Buscar item ou marca…" value="${esc(state.busca)}" />
+    </div>`;
+
+  if (!state.itens.length) {
+    return `<div class="card empty stack">
+      <p>Sua despensa ainda está vazia.</p>
+      <div class="row" style="justify-content:center"><button type="button" class="btn btn-primary" data-act="catalog">Escolher itens do catálogo</button>
+      <button type="button" class="btn btn-outline" data-act="item-new-blank">Criar item à mão</button></div></div>`;
+  }
+
+  const recCards = recorrentes.map((it) => {
+    const st = statusDe(it);
+    return `<div class="card item-card">
+      <div class="top"><div><div class="item-name">${esc(it.nome)}</div><div class="muted tiny">${esc(it.categoria)} · ${esc(it.armazenamento)}</div></div>${pillHtml(st)}</div>
+      <div class="state-btns">
+        ${["tem", "acabando", "acabou"].map((s) => `<button type="button" class="state-btn ${it.estado === s ? "on-" + s : ""}" data-act="estado" data-id="${esc(it.id)}" data-v="${s}">${{ tem: "Tem", acabando: "Acabando", acabou: "Acabou" }[s]}</button>`).join("")}
+      </div>
+      <div class="row-between"><span class="muted tiny">${it.atualizadoPor ? "por " + esc(it.atualizadoPor) + " · " + esc(fmtDateTime(it.atualizadoEm)) : ""}</span><button type="button" class="link small" data-act="item-edit" data-id="${esc(it.id)}">Editar</button></div>
+    </div>`;
+  }).join("");
+
+  const despCards = despensa.map((it) => {
+    const st = statusDe(it);
+    const meta = metaDe(it);
+    const pct = meta > 0 ? Math.min(100, Math.round((num(it.estoque) / meta) * 100)) : 100;
+    const lote = loteMaisProximo(it);
+    const dl = lote ? daysUntil(lote.validade) : Infinity;
+    return `<div class="card item-card">
+      <div class="top"><div><div class="item-name">${esc(it.nome)}</div><div class="muted tiny">${esc(it.categoria)}${it.marcaFixa ? " · marca: " + esc(it.marcaFixa) : ""}</div></div>${pillHtml(st)}</div>
+      <div class="row-between">
+        <div class="row">
+          <button type="button" class="icon-btn" data-act="ajustar" data-id="${esc(it.id)}" data-v="-1" aria-label="Usei 1">−</button>
+          <div><span class="qty">${fmtNum(it.estoque)}</span> <span class="muted small">/ ${fmtNum(meta)} ${esc(it.unidade)}</span></div>
+          <button type="button" class="icon-btn" data-act="ajustar" data-id="${esc(it.id)}" data-v="1" aria-label="Comprei 1">+</button>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" data-act="acabou" data-id="${esc(it.id)}">Acabou</button>
+      </div>
+      <div class="meter"><div style="width:${pct}%"></div></div>
+      <div class="row-between small">
+        <span class="${dl <= 7 ? "danger-text" : "muted"}">${lote ? "Vence primeiro: " + esc(fmtDate(lote.validade)) : "Sem validade registrada"}</span>
+        <button type="button" class="link small" data-act="item-edit" data-id="${esc(it.id)}">Editar</button>
+      </div>
+    </div>`;
+  }).join("");
+
+  return filtros + `
+    ${recorrentes.length ? `<div class="section-title"><h2>Recorrentes</h2><span class="muted small">Geladeira e itens que duram pouco</span></div><div class="cards">${recCards}</div>` : ""}
+    ${despensa.length ? `<div class="section-title"><h2>Despensa</h2><span class="muted small">Estoque com meta e validade (FIFO)</span></div><div class="cards">${despCards}</div>` : ""}
+    ${!lista.length ? `<div class="card empty">Nenhum item com esses filtros.</div>` : ""}
+    <div class="row" style="margin-top:18px"><button type="button" class="btn btn-outline" data-act="catalog">+ Do catálogo</button></div>`;
+}
+
+// ---------------------------------------------------------------- COMPRAS
+function renderCompras() {
+  const carrinho = state.itens.filter(noCarrinho);
+  const promo = state.itens.filter((i) => statusDe(i).code === "promo");
+  const grupos = {};
+  for (const it of carrinho) (grupos[it.ondeComprar || "Mercado"] ||= []).push(it);
+
+  const linhaItem = (it, comQtd = true) => {
+    const up = ultimoPreco(it.id);
+    return `<div class="list-row">
+      <div><div class="strong">${esc(it.nome)} ${pillHtml(statusDe(it))}</div>
+        <div class="muted tiny">${it.marcaFixa ? "Marca: " + esc(it.marcaFixa) + " · " : ""}${it.criterio ? esc(it.criterio) + " · " : ""}${up ? "Último: " + esc(brl(up.preco)) + " em " + esc(up.mercado || "?") + " (" + esc(fmtDate(up.data)) + ")" : "Sem preço registrado"}${it.precoAlvo ? " · Alvo: " + esc(brl(it.precoAlvo)) : ""}</div></div>
+      ${comQtd ? `<div class="row"><input type="number" min="0" step="0.5" value="${qtdSugerida(it)}" data-qtd-for="${esc(it.id)}" aria-label="Quantidade" /><span class="muted small">${esc(it.unidade)}</span>
+        <button type="button" class="btn btn-primary btn-sm" data-act="comprei" data-id="${esc(it.id)}">Comprei</button></div>`
+      : `<button type="button" class="btn btn-outline btn-sm" data-act="lista-add" data-id="${esc(it.id)}">Pôr na lista</button>`}
+    </div>`;
+  };
+
+  const d = state.dashboard;
+  let agente = `<div class="card card-soft"><h3>Sugestão do dia</h3><p class="muted small">O agente de preços ainda não gravou nada para esta despensa. Quando ele rodar, o pedido sugerido e as promoções aparecem aqui.</p></div>`;
+  if (d) {
+    const ped = d.pedidoSugerido || {};
+    const itensPed = Array.isArray(ped.itens) ? ped.itens.slice(0, 60) : [];
+    const ofertas = Array.isArray(d.ofertas) ? d.ofertas.slice(0, 30) : [];
+    const avisos = Array.isArray(d.avisos) ? d.avisos.slice(0, 10) : [];
+    const link = (u, txt = "Abrir ↗") => { const s = safeUrl(u); return s ? `<a href="${esc(s)}" target="_blank" rel="noopener noreferrer nofollow" class="small">${esc(txt)}</a>` : ""; };
+    agente = `<div class="card card-soft stack-sm">
+      <div class="row-between"><h3>Sugestão do dia</h3><span class="muted tiny">Atualizado ${esc(fmtDateTime(d.atualizadoEm))}</span></div>
+      ${ped.mercado ? `<div><span class="strong">Pedido principal: ${esc(ped.mercado)}</span> <span class="muted small">· ${esc(brl(ped.totalEstimado))}${ped.frete !== undefined ? " (frete " + esc(brl(ped.frete)) + ")" : ""}</span>
+        ${ped.observacao ? `<div class="muted small">${esc(clamp(ped.observacao, 300))}</div>` : ""}</div>` : ""}
+      ${itensPed.map((x) => `<div class="list-row"><div><div>${esc(clamp(x.nome, 100))}</div><div class="muted tiny">${esc(clamp(x.marca, 60))} · ${esc(clamp(x.mercado, 40))} · ${esc(brl(x.preco))}${x.unidadePreco ? " " + esc(clamp(x.unidadePreco, 20)) : ""}</div></div>${link(x.link)}</div>`).join("")}
+      ${ofertas.length ? `<div class="strong small" style="margin-top:8px">Promoções que valem a pena</div>` + ofertas.map((o) => `<div class="list-row"><div><div>${esc(clamp(o.nome, 100))} — <span class="strong">${esc(brl(o.preco))}</span> <span class="muted small">(alvo ${esc(brl(o.precoAlvo))})</span></div><div class="muted tiny">${esc(clamp(o.mercado, 40))}${o.motivo ? " · " + esc(clamp(o.motivo, 160)) : ""}</div></div>${link(o.link)}</div>`).join("") : ""}
+      ${avisos.map((a) => `<div class="note">${esc(clamp(a, 200))}</div>`).join("")}
+    </div>`;
+  }
+
+  return `
+    ${agente}
+    <div class="section-title"><h2>Para comprar</h2><span class="muted small">${carrinho.length} item(ns)</span></div>
+    ${carrinho.length ? Object.entries(grupos).map(([onde, arr]) => `<div class="card" style="margin-bottom:12px"><h3>${esc(onde)}</h3>${arr.map((i) => linhaItem(i)).join("")}</div>`).join("") : `<div class="card empty">Nada urgente. 🎉</div>`}
+    <div class="section-title"><h2>Se aparecer promoção</h2><span class="muted small">Entre 1/3 e 1/2 da meta, ou acabando</span></div>
+    <div class="card">${promo.length ? promo.map((i) => linhaItem(i, false)).join("") : `<p class="muted small">Nenhum item nessa faixa.</p>`}</div>
+    <div class="row wrap-row" style="margin-top:18px">
+      <button type="button" class="btn btn-outline" data-act="nota">Lançar nota de compra</button>
+      <button type="button" class="btn btn-outline" data-act="preco-novo">Registrar preço visto</button>
+    </div>`;
+}
+
+// ---------------------------------------------------------------- PRONTOS
+function renderProntos() {
+  const lista = [...state.prontos].sort((a, b) => (num(b.porcoes) > 0) - (num(a.porcoes) > 0) || String(a.validadeAte).localeCompare(String(b.validadeAte)));
+  const cards = lista.map((p) => {
+    const dl = daysUntil(p.validadeAte);
+    return `<div class="card item-card">
+      <div class="top"><div><div class="item-name">${esc(p.nome)}</div><div class="muted tiny">${esc(p.armazenamento || "freezer")}${p.pesoPorcao ? " · " + esc(p.pesoPorcao) + " por porção" : ""}</div></div>
+        <span class="pill ${num(p.porcoes) <= 0 ? "pill-comprar" : dl <= 7 ? "pill-promo" : "pill-ok"}">${num(p.porcoes) <= 0 ? "Acabou" : fmtNum(p.porcoes) + " porç."}</span></div>
+      <div class="row-between">
+        <div class="row">
+          <button type="button" class="icon-btn" data-act="pronto-ajustar" data-id="${esc(p.id)}" data-v="-1" aria-label="Usei 1">−</button>
+          <span class="qty">${fmtNum(p.porcoes)}</span>
+          <button type="button" class="icon-btn" data-act="pronto-ajustar" data-id="${esc(p.id)}" data-v="1" aria-label="Mais 1">+</button>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" data-act="pronto-ajustar" data-id="${esc(p.id)}" data-v="-1">Usei 1</button>
+      </div>
+      <div class="row-between small"><span class="${dl <= 7 ? "danger-text" : "muted"}">Feito ${esc(fmtDate(p.preparadoEm))} · até ${esc(fmtDate(p.validadeAte))}</span>
+      <button type="button" class="link small" data-act="pronto-edit" data-id="${esc(p.id)}">Editar</button></div>
+    </div>`;
+  }).join("");
+  const total = state.prontos.reduce((s, p) => s + Math.max(0, num(p.porcoes)), 0);
+  return `<div class="section-title"><h2>Marmitas e prontos</h2><button type="button" class="btn btn-primary" data-act="pronto-new">+ Novo preparo</button></div>
+    <p class="muted small">${fmtNum(total)} porções no total. Os que vencem primeiro aparecem antes.</p>
+    ${lista.length ? `<div class="cards">${cards}</div>` : `<div class="card empty">Nenhum preparo registrado. Ex.: "Carne moída pronta, cubos de 100 g, 9 porções".</div>`}`;
+}
+
+// ---------------------------------------------------------------- RECEITAS
+function analisaReceita(r) {
+  const faltam = [];
+  for (const ing of r.ingredientes || []) {
+    const it = state.itens.find((i) => i.id === ing.itemId);
+    if (!it) { faltam.push({ nome: ing.nome || "ingrediente removido", itemId: null }); continue; }
+    const ok = tipoDe(it) === "recorrente" ? it.estado !== "acabou" : num(it.estoque) >= num(ing.qtd, 0);
+    if (!ok) faltam.push({ nome: it.nome, itemId: it.id });
+  }
+  return faltam;
+}
+function renderReceitas() {
+  const analisadas = state.receitas.map((r) => ({ r, faltam: analisaReceita(r) }));
+  analisadas.sort((a, b) => a.faltam.length - b.faltam.length);
+  const cards = analisadas.map(({ r, faltam }) => `<div class="card item-card">
+    <div class="top"><div><div class="item-name">${esc(r.nome)}</div><div class="muted tiny">Rende ${fmtNum(r.rendimento)} porç. · ${(r.ingredientes || []).length} ingredientes</div></div>
+      ${faltam.length ? `<span class="pill pill-promo">Falta ${faltam.length}</span>` : `<span class="pill pill-ok">Dá pra fazer</span>`}</div>
+    ${faltam.length ? `<div class="small muted">Falta: ${esc(faltam.map((f) => f.nome).join(", "))}</div>` : ""}
+    <div class="row wrap-row">
+      <button type="button" class="btn btn-primary btn-sm" data-act="receita-fiz" data-id="${esc(r.id)}">Fiz</button>
+      ${faltam.some((f) => f.itemId) ? `<button type="button" class="btn btn-outline btn-sm" data-act="receita-faltantes" data-id="${esc(r.id)}">Faltantes p/ lista</button>` : ""}
+      <button type="button" class="link small" data-act="receita-edit" data-id="${esc(r.id)}">Editar</button>
+    </div>
+  </div>`).join("");
+  return `<div class="section-title"><h2>Receitas da casa</h2><button type="button" class="btn btn-primary" data-act="receita-new">+ Receita</button></div>
+    <p class="muted small">Ao marcar "Fiz", os ingredientes saem da despensa e, se a receita rende porções, elas entram em Prontos.</p>
+    ${state.receitas.length ? `<div class="cards">${cards}</div>` : `<div class="card empty">Cadastre as receitas que vocês fazem (escondidinho, lasanha, onigiri…) ligando aos itens da despensa.</div>`}`;
+}
+
+// ---------------------------------------------------------------- GUIA
+function renderGuia() {
+  const q = norm(state.busca);
+  const doCatalogo = CATALOGO.filter((c) => !q || norm(c.nome).includes(q));
+  const congelaTxt = { sim: "Congela", nao: "Não congela", cuidado: "Congela com ressalvas" };
+  const proprios = state.itens.filter((i) => i.dica && !i.catalogoId && (!q || norm(i.nome).includes(q)));
+  const tiers = [["aprovadas", "Aprovadas"], ["atencao", "Atenção"], ["evitar", "Evitar"], ["sugerida", "Sugeridas pelo agente"]];
+  return `
+    <div class="filters"><input type="search" data-input="busca" placeholder="Buscar no guia…" value="${esc(state.busca)}" /></div>
+    <div class="section-title"><h2>Conservação</h2><span class="muted small">Valores médios — confira sempre a embalagem</span></div>
+    <div class="cards">
+      ${doCatalogo.map((c) => `<div class="card"><div class="row-between"><span class="item-name">${esc(c.nome)}</span><span class="pill ${c.congela === "sim" ? "pill-ok" : c.congela === "nao" ? "pill-comprar" : "pill-promo"}">${congelaTxt[c.congela]}</span></div>
+        <dl class="kv" style="margin-top:8px"><dt>Guardar</dt><dd>${esc(c.armazenamento)}</dd><dt>Fechado</dt><dd>~${fmtNum(c.validadeDias)} dias</dd>${c.aberto ? `<dt>Depois de aberto</dt><dd>${esc(c.aberto)}</dd>` : ""}${c.dica ? `<dt>Dica</dt><dd>${esc(c.dica)}</dd>` : ""}</dl></div>`).join("")}
+      ${proprios.map((i) => `<div class="card"><span class="item-name">${esc(i.nome)}</span><p class="small">${esc(i.dica)}</p></div>`).join("")}
+    </div>
+    <div class="section-title"><h2>Guia de rótulos</h2><button type="button" class="btn btn-outline btn-sm" data-act="rotulo-new">+ Marca / regra</button></div>
+    <div class="cards">
+      ${tiers.map(([t, nome]) => {
+        const arr = state.rotulos.filter((r) => r.tier === t);
+        if (t === "sugerida" && !arr.length) return "";
+        return `<div class="card"><h3>${esc(nome)} <span class="muted small">${arr.length}</span></h3>
+          ${arr.length ? arr.map((r) => `<div class="list-row"><div><div>${esc(r.nome)}</div>${r.nota ? `<div class="muted tiny">${esc(r.nota)}</div>` : ""}</div>
+            <div class="row">${t === "sugerida" ? `<button type="button" class="btn btn-outline btn-sm" data-act="rotulo-aprovar" data-id="${esc(r.id)}">Aprovar</button>` : ""}
+            <button type="button" class="btn btn-ghost btn-sm" data-act="rotulo-del" data-id="${esc(r.id)}" aria-label="Remover">×</button></div></div>`).join("") : `<p class="muted small">Nada aqui.</p>`}
+        </div>`;
+      }).join("")}
+    </div>`;
+}
+
+// ============================================================================
+// AÇÕES SOBRE ITENS
+// ============================================================================
+const S = () => state.store;
+const P = () => state.pantryId;
+const itemById = (id) => state.itens.find((i) => i.id === id);
+
+async function setEstado(id, estado) {
+  try {
+    await S().update(P(), "itens", id, { estado, naLista: estado === "tem" ? false : itemById(id)?.naLista || false, conferido: true, ...carimbo() });
+  } catch (e) { reportErr(e); }
+}
+
+// delta > 0 = comprei; delta < 0 = usei (FIFO). Usa transação para não perder edições simultâneas.
+async function ajustarEstoque(id, delta, validadeISO) {
+  try {
+    await S().transact(P(), "itens", id, (it) => {
+      if (tipoDe(it) === "recorrente") {
+        if (delta > 0) Object.assign(it, { estado: "tem", naLista: false });
+        return { ...it, ...carimbo() };
+      }
+      const atual = num(it.estoque);
+      if (delta > 0) {
+        const val = validadeISO || (num(it.validadeDias) > 0 ? addDaysISO(num(it.validadeDias)) : "");
+        it.lotes = [...(it.lotes || []), { qtd: delta, validade: val }];
+        it.estoque = round2(atual + delta);
+        it.naLista = false;
+      } else {
+        const usar = Math.min(atual, -delta);
+        it.lotes = consumirLotes(it.lotes, usar);
+        it.estoque = round2(atual - usar);
+      }
+      it.conferido = true;
+      return { ...it, ...carimbo() };
+    });
+  } catch (e) { reportErr(e); }
+}
+
+async function marcarAcabou(id) {
+  try {
+    await S().transact(P(), "itens", id, (it) => {
+      if (tipoDe(it) === "recorrente") return { ...it, estado: "acabou", ...carimbo() };
+      return { ...it, estoque: 0, lotes: [], conferido: true, ...carimbo() };
+    });
+  } catch (e) { reportErr(e); }
+}
+
+async function porNaLista(id, valor = true) {
+  try { await S().update(P(), "itens", id, { naLista: valor, ...carimbo() }); } catch (e) { reportErr(e); }
+}
+
+async function registrarCompra(id, qtd, preco, mercado, validadeISO) {
+  if (qtd > 0) await ajustarEstoque(id, qtd, validadeISO);
+  const it = itemById(id);
+  if (preco > 0 && it) {
+    await S().add(P(), "historico_precos", {
+      itemId: id, nome: it.nome, preco: round2(preco), unidade: it.unidade, mercado: clamp(mercado, 40),
+      data: todayISO(), origem: "compra", por: quem(), criadoEm: nowISO()
+    });
+  }
+}
+
+async function ajustarPronto(id, delta) {
+  try {
+    await S().transact(P(), "prontos", id, (p) => ({ ...p, porcoes: Math.max(0, round2(num(p.porcoes) + delta)), ...carimbo() }));
+  } catch (e) { reportErr(e); }
+}
+
+// ============================================================================
+// MODAIS
+// ============================================================================
+function openModal(html) {
+  $("#modalBox").innerHTML = html;
+  $("#modal").classList.remove("hidden");
+  const first = $("#modalBox input:not([type=hidden]), #modalBox select, #modalBox textarea");
+  if (first) setTimeout(() => first.focus(), 30);
+}
+function closeModal() {
+  stopVoice();
+  $("#modal").classList.add("hidden");
+  $("#modalBox").innerHTML = "";
+  if (state._pendingRender) renderTab();
+}
+const modalHead = (t) => `<div class="modal-head"><h2>${esc(t)}</h2><button type="button" class="btn btn-ghost btn-sm" data-act="modal-close">Fechar</button></div>`;
+const opt = (v, label, sel) => `<option value="${esc(v)}" ${sel ? "selected" : ""}>${esc(label ?? v)}</option>`;
+const fval = (id) => $("#" + id)?.value ?? "";
+
+// ---------------------------------------------------------------- ITEM
+function openItemModal(id) {
+  const it = id ? itemById(id) : novoItem({ nome: "" });
+  if (!it) return;
+  const lotes = (it.lotes || []).length ? it.lotes : [];
+  openModal(`${modalHead(id ? "Editar item" : "Novo item")}
+  <form id="itemForm" class="stack" data-id="${esc(id || "")}">
+    <div class="grid-2">
+      <div><label class="label">Nome</label><input id="fNome" required maxlength="80" value="${esc(it.nome)}" /></div>
+      <div><label class="label">Categoria</label><select id="fCat">${CATEGORIAS.map((c) => opt(c, c, c === it.categoria)).join("")}</select></div>
+    </div>
+    <div class="grid-3">
+      <div><label class="label">Onde guardar</label><select id="fArm">${["ambiente", "geladeira", "freezer"].map((a) => opt(a, a, a === it.armazenamento)).join("")}</select></div>
+      <div><label class="label">Validade média (dias)</label><input id="fVal" type="number" min="0" step="1" value="${esc(it.validadeDias)}" /></div>
+      <div><label class="label">Unidade</label><input id="fUn" maxlength="20" value="${esc(it.unidade)}" /></div>
+    </div>
+    <fieldset><legend>Tipo</legend>
+      <div class="row wrap-row">
+        ${[["auto", `Automático (${tipoAuto(it) === "despensa" ? "despensa" : "recorrente"})`], ["despensa", "Despensa (estoque e meta)"], ["recorrente", "Recorrente (tem / acabou)"]].map(([v, l]) => `<label class="radio"><input type="radio" name="fTipo" value="${v}" ${(it.tipo || "auto") === v ? "checked" : ""}/> ${esc(l)}</label>`).join("")}
+      </div>
+      <p class="muted tiny">Automático: geladeira ou validade abaixo de 60 dias = recorrente; o resto = despensa.</p>
+    </fieldset>
+    <fieldset><legend>Meta de estoque</legend>
+      <div class="grid-2">
+        <div><label class="label">Consumo por semana (${esc(it.unidade)})</label><input id="fCons" type="number" min="0" step="0.05" value="${esc(it.consumoSemanal)}" /></div>
+        <div><label class="label">Meta</label><select id="fMetaModo">
+          ${opt("padrao", `Padrão da casa (${num(state.pantry?.metaPadraoSemanas, 12)} semanas)`, it.metaModo === "padrao")}
+          ${opt("semanas", "Semanas próprias", it.metaModo === "semanas")}
+          ${opt("fixa", "Quantidade fixa", it.metaModo === "fixa")}
+        </select></div>
+      </div>
+      <div class="grid-2" style="margin-top:8px">
+        <div><label class="label">Semanas (se próprias)</label><input id="fMetaSem" type="number" min="0" step="1" value="${esc(it.metaSemanas ?? "")}" /></div>
+        <div><label class="label">Quantidade (se fixa)</label><input id="fMetaFixa" type="number" min="0" step="0.5" value="${esc(it.metaFixa ?? "")}" /></div>
+      </div>
+      <p class="muted tiny">Meta atual: ${fmtNum(metaDe(it))} ${esc(it.unidade)}. Precisa comprar ≤ 1/3 da meta · Esperar promoção ≤ 1/2.</p>
+    </fieldset>
+    <div class="grid-3">
+      <div><label class="label">Marca fixa</label><input id="fMarca" maxlength="60" value="${esc(it.marcaFixa)}" placeholder="vazio = qualquer" /></div>
+      <div><label class="label">Onde comprar</label><select id="fOnde">${ONDE_COMPRAR.map((o) => opt(o, o, o === it.ondeComprar)).join("")}</select></div>
+      <div><label class="label">Preço-alvo (R$)</label><input id="fAlvo" type="number" min="0" step="0.01" value="${esc(it.precoAlvo ?? "")}" placeholder="quanto acho justo" /></div>
+    </div>
+    <div><label class="label">Critério / preferência (o agente segue isso)</label><textarea id="fCrit" rows="2" maxlength="300">${esc(it.criterio)}</textarea></div>
+    <div><label class="label">Dica de conservação</label><textarea id="fDica" rows="2" maxlength="300">${esc(it.dica)}</textarea></div>
+    <fieldset><legend>Estoque e lotes (despensa)</legend>
+      <div id="lotesBox" class="stack-sm">${lotes.map((l) => loteRow(l.qtd, l.validade)).join("")}</div>
+      <div class="row-between" style="margin-top:8px"><button type="button" class="link small" data-act="lote-add">+ Adicionar lote</button><span class="muted tiny">O estoque é a soma dos lotes.</span></div>
+    </fieldset>
+    ${id ? historicoDoItem(id) : ""}
+    <div class="modal-foot">
+      ${id ? `<button type="button" class="btn btn-danger" data-act="item-del" data-id="${esc(id)}">Excluir</button>` : "<span></span>"}
+      <div class="row"><button type="button" class="btn btn-outline" data-act="modal-close">Cancelar</button><button type="submit" class="btn btn-primary">Salvar</button></div>
+    </div>
+  </form>`);
+}
+const loteRow = (qtd = 1, validade = "") => `<div class="row lote-row"><input type="number" min="0" step="0.5" class="lote-qtd" value="${esc(qtd)}" aria-label="Quantidade" /><input type="date" class="lote-val" value="${esc(validade)}" aria-label="Validade" /><button type="button" class="btn btn-ghost btn-sm" data-act="lote-del">×</button></div>`;
+function historicoDoItem(id) {
+  const h = state.historico.filter((x) => x.itemId === id).slice(0, 6);
+  if (!h.length) return "";
+  return `<div><span class="label">Últimos preços</span>${h.map((x) => `<div class="small">${esc(fmtDate(x.data))} · ${esc(brl(x.preco))} · ${esc(x.mercado || "?")} <span class="muted tiny">(${esc(x.origem || "")}${x.por ? ", " + esc(x.por) : ""})</span></div>`).join("")}</div>`;
+}
+
+async function saveItem(form) {
+  const id = form.dataset.id;
+  const lotes = $$(".lote-row", form).map((r) => ({ qtd: round2(num($(".lote-qtd", r).value)), validade: $(".lote-val", r).value || "" })).filter((l) => l.qtd > 0);
+  const old = id ? itemById(id) : null;
+  const tipo = (form.querySelector("input[name=fTipo]:checked") || {}).value || "auto";
+  const base = {
+    nome: clamp(fval("fNome"), 80) || "Item",
+    categoria: fval("fCat"),
+    armazenamento: fval("fArm"),
+    validadeDias: Math.max(0, Math.round(num(fval("fVal")))),
+    unidade: clamp(fval("fUn"), 20) || "unid",
+    tipo,
+    consumoSemanal: Math.max(0, num(fval("fCons"))),
+    metaModo: fval("fMetaModo"),
+    metaSemanas: fval("fMetaSem") === "" ? null : Math.max(0, num(fval("fMetaSem"))),
+    metaFixa: fval("fMetaFixa") === "" ? null : Math.max(0, num(fval("fMetaFixa"))),
+    marcaFixa: clamp(fval("fMarca"), 60),
+    ondeComprar: fval("fOnde"),
+    precoAlvo: fval("fAlvo") === "" ? null : round2(Math.max(0, num(fval("fAlvo")))),
+    criterio: clamp(fval("fCrit"), 300),
+    dica: clamp(fval("fDica"), 300),
+    lotes
+  };
+  const lotesMudaram = !old || JSON.stringify(old.lotes || []) !== JSON.stringify(lotes);
+  if (lotesMudaram) {
+    base.estoque = round2(lotes.reduce((s, l) => s + l.qtd, 0));
+    base.conferido = true;
+  }
+  try {
+    if (id) await S().update(P(), "itens", id, { ...base, ...carimbo() });
+    else await S().add(P(), "itens", { ...novoItem(base), ...base });
+    closeModal();
+    toast("Item salvo.");
+  } catch (e) { reportErr(e); }
+}
+
+// ---------------------------------------------------------------- CATÁLOGO
+function openCatalogModal(primeiraVez = false) {
+  const existentes = new Set(state.itens.map((i) => i.catalogoId).filter(Boolean));
+  const porCat = {};
+  for (const c of CATALOGO) (porCat[c.categoria] ||= []).push(c);
+  openModal(`${modalHead(primeiraVez ? "Monte sua despensa" : "Adicionar do catálogo")}
+    <p class="muted small">Marque o que a casa usa. Validade, forma de guardar e consumo sugerido já vêm preenchidos — dá para ajustar depois em cada item. Os itens da despensa entram como "Conferir estoque" até você informar quanto tem.</p>
+    <form id="catalogForm" class="stack">
+      ${Object.entries(porCat).map(([cat, arr]) => `<fieldset><legend>${esc(cat)}</legend>
+        ${arr.map((c) => `<label class="check"><input type="checkbox" value="${esc(c.id)}" ${existentes.has(c.id) ? "disabled checked" : ""} />
+          <span>${esc(c.nome)} <span class="muted tiny">· ${esc(c.armazenamento)} · ~${fmtNum(c.validadeDias)} dias · ${tipoAuto(c) === "despensa" ? "despensa" : "recorrente"}</span></span></label>`).join("")}
+      </fieldset>`).join("")}
+      <div class="modal-foot"><button type="button" class="btn btn-outline" data-act="modal-close">Depois</button><button type="submit" class="btn btn-primary">Adicionar selecionados</button></div>
+    </form>`);
+}
+async function saveCatalog(form) {
+  const ids = $$("input[type=checkbox]:checked:not(:disabled)", form).map((c) => c.value);
+  if (!ids.length) return closeModal();
+  try {
+    for (const id of ids) {
+      const c = CATALOGO.find((x) => x.id === id);
+      if (c) await S().add(P(), "itens", novoItem({ ...c, catalogoId: c.id, dica: c.dica, ondeComprar: "Mercado" }));
+    }
+    closeModal();
+    toast(`${ids.length} item(ns) adicionados.`);
+  } catch (e) { reportErr(e); }
+}
+
+// ---------------------------------------------------------------- PRONTOS
+function openProntoModal(id) {
+  const p = id ? state.prontos.find((x) => x.id === id) : { nome: "", porcoes: 1, pesoPorcao: "", preparadoEm: todayISO(), validadeAte: addDaysISO(90), armazenamento: "freezer", notas: "" };
+  if (!p) return;
+  openModal(`${modalHead(id ? "Editar preparo" : "Novo preparo")}
+  <form id="prontoForm" class="stack" data-id="${esc(id || "")}">
+    <div><label class="label">O que é</label><input id="pNome" required maxlength="80" value="${esc(p.nome)}" placeholder="Ex.: Carne moída pronta em cubos" /></div>
+    <div class="grid-3">
+      <div><label class="label">Porções</label><input id="pPorc" type="number" min="0" step="1" value="${esc(p.porcoes)}" /></div>
+      <div><label class="label">Peso / porção</label><input id="pPeso" maxlength="20" value="${esc(p.pesoPorcao)}" placeholder="100 g" /></div>
+      <div><label class="label">Onde</label><select id="pArm">${["freezer", "geladeira"].map((a) => opt(a, a, a === p.armazenamento)).join("")}</select></div>
+    </div>
+    <div class="grid-2">
+      <div><label class="label">Feito em</label><input id="pFeito" type="date" value="${esc(p.preparadoEm)}" /></div>
+      <div><label class="label">Consumir até</label><input id="pAte" type="date" value="${esc(p.validadeAte)}" /></div>
+    </div>
+    <p class="muted tiny">Referência: preparos cozidos duram ~3 meses no freezer e 3 dias na geladeira.</p>
+    <div><label class="label">Notas</label><textarea id="pNotas" rows="2" maxlength="300">${esc(p.notas)}</textarea></div>
+    <div class="modal-foot">
+      ${id ? `<button type="button" class="btn btn-danger" data-act="pronto-del" data-id="${esc(id)}">Excluir</button>` : "<span></span>"}
+      <div class="row"><button type="button" class="btn btn-outline" data-act="modal-close">Cancelar</button><button type="submit" class="btn btn-primary">Salvar</button></div>
+    </div>
+  </form>`);
+}
+async function savePronto(form) {
+  const id = form.dataset.id;
+  const data = {
+    nome: clamp(fval("pNome"), 80) || "Preparo",
+    porcoes: Math.max(0, num(fval("pPorc"))),
+    pesoPorcao: clamp(fval("pPeso"), 20),
+    armazenamento: fval("pArm"),
+    preparadoEm: fval("pFeito") || todayISO(),
+    validadeAte: fval("pAte") || addDaysISO(fval("pArm") === "freezer" ? 90 : 3),
+    notas: clamp(fval("pNotas"), 300),
+    ...carimbo()
+  };
+  try {
+    if (id) await S().update(P(), "prontos", id, data);
+    else await S().add(P(), "prontos", { ...data, criadoEm: nowISO() });
+    closeModal();
+    toast("Preparo salvo.");
+  } catch (e) { reportErr(e); }
+}
+
+// ---------------------------------------------------------------- RECEITAS
+function ingRow(ing = {}) {
+  return `<div class="row ing-row">
+    <select class="ing-item" aria-label="Ingrediente"><option value="">— item da despensa —</option>${state.itens.map((i) => opt(i.id, `${i.nome} (${i.unidade})`, i.id === ing.itemId)).join("")}</select>
+    <input type="number" class="ing-qtd" min="0" step="0.05" value="${esc(ing.qtd ?? 1)}" style="width:90px" aria-label="Quantidade" />
+    <button type="button" class="btn btn-ghost btn-sm" data-act="ing-del">×</button></div>`;
+}
+function openReceitaModal(id) {
+  const r = id ? state.receitas.find((x) => x.id === id) : { nome: "", rendimento: 0, pesoPorcao: "", validadeDias: 90, ingredientes: [], preparo: "" };
+  if (!r) return;
+  openModal(`${modalHead(id ? "Editar receita" : "Nova receita")}
+  <form id="receitaForm" class="stack" data-id="${esc(id || "")}">
+    <div><label class="label">Nome</label><input id="rNome" required maxlength="80" value="${esc(r.nome)}" placeholder="Ex.: Escondidinho de mandioca" /></div>
+    <div class="grid-3">
+      <div><label class="label">Rende (porções)</label><input id="rRend" type="number" min="0" step="1" value="${esc(r.rendimento)}" /></div>
+      <div><label class="label">Peso / porção</label><input id="rPeso" maxlength="20" value="${esc(r.pesoPorcao)}" /></div>
+      <div><label class="label">Dura no freezer (dias)</label><input id="rVal" type="number" min="0" step="1" value="${esc(r.validadeDias)}" /></div>
+    </div>
+    <p class="muted tiny">Rendimento 0 = não vira marmita (é só para comer na hora).</p>
+    <fieldset><legend>Ingredientes (na unidade do item)</legend>
+      <div id="ingBox" class="stack-sm">${(r.ingredientes || []).map(ingRow).join("") || ingRow()}</div>
+      <button type="button" class="link small" data-act="ing-add" style="margin-top:8px">+ Ingrediente</button>
+    </fieldset>
+    <div><label class="label">Modo de preparo / notas</label><textarea id="rPrep" rows="4" maxlength="3000">${esc(r.preparo)}</textarea></div>
+    <div class="modal-foot">
+      ${id ? `<button type="button" class="btn btn-danger" data-act="receita-del" data-id="${esc(id)}">Excluir</button>` : "<span></span>"}
+      <div class="row"><button type="button" class="btn btn-outline" data-act="modal-close">Cancelar</button><button type="submit" class="btn btn-primary">Salvar</button></div>
+    </div>
+  </form>`);
+}
+async function saveReceita(form) {
+  const id = form.dataset.id;
+  const ingredientes = $$(".ing-row", form).map((r) => {
+    const itemId = $(".ing-item", r).value;
+    const it = itemById(itemId);
+    return { itemId, nome: it?.nome || "", qtd: Math.max(0, num($(".ing-qtd", r).value)) };
+  }).filter((x) => x.itemId);
+  const data = {
+    nome: clamp(fval("rNome"), 80) || "Receita",
+    rendimento: Math.max(0, Math.round(num(fval("rRend")))),
+    pesoPorcao: clamp(fval("rPeso"), 20),
+    validadeDias: Math.max(0, Math.round(num(fval("rVal"), 90))),
+    ingredientes,
+    preparo: clamp(fval("rPrep"), 3000),
+    ...carimbo()
+  };
+  try {
+    if (id) await S().update(P(), "receitas", id, data);
+    else await S().add(P(), "receitas", { ...data, criadoEm: nowISO() });
+    closeModal();
+    toast("Receita salva.");
+  } catch (e) { reportErr(e); }
+}
+function openFizModal(id) {
+  const r = state.receitas.find((x) => x.id === id);
+  if (!r) return;
+  const faltam = analisaReceita(r);
+  openModal(`${modalHead("Fiz: " + r.nome)}
+  <form id="fizForm" class="stack" data-id="${esc(id)}">
+    ${faltam.length ? `<div class="note">Pelo estoque, faltaria: ${esc(faltam.map((f) => f.nome).join(", "))}. Se fez mesmo assim, o estoque desses itens fica em zero.</div>` : ""}
+    <p class="small">Vai descontar da despensa:</p>
+    <ul class="small">${(r.ingredientes || []).map((i) => { const it = itemById(i.itemId); return it && tipoDe(it) === "despensa" ? `<li>${esc(it.nome)}: ${fmtNum(i.qtd)} ${esc(it.unidade)}</li>` : ""; }).join("") || "<li class='muted'>Nenhum item de despensa (recorrentes não são descontados).</li>"}</ul>
+    <div class="grid-2">
+      <div><label class="label">Porções que foram pro freezer</label><input id="fzPorc" type="number" min="0" step="1" value="${esc(r.rendimento || 0)}" /></div>
+      <div><label class="label">Consumir até</label><input id="fzAte" type="date" value="${esc(addDaysISO(num(r.validadeDias, 90)))}" /></div>
+    </div>
+    <div class="modal-foot"><span></span><div class="row"><button type="button" class="btn btn-outline" data-act="modal-close">Cancelar</button><button type="submit" class="btn btn-primary">Confirmar</button></div></div>
+  </form>`);
+}
+async function saveFiz(form) {
+  const r = state.receitas.find((x) => x.id === form.dataset.id);
+  if (!r) return;
+  try {
+    for (const ing of r.ingredientes || []) {
+      const it = itemById(ing.itemId);
+      if (it && tipoDe(it) === "despensa" && num(ing.qtd) > 0) await ajustarEstoque(it.id, -num(ing.qtd));
+    }
+    const porc = Math.max(0, Math.round(num(fval("fzPorc"))));
+    if (porc > 0) {
+      await S().add(P(), "prontos", {
+        nome: r.nome, porcoes: porc, pesoPorcao: r.pesoPorcao || "", armazenamento: "freezer",
+        preparadoEm: todayISO(), validadeAte: fval("fzAte") || addDaysISO(90), receitaId: r.id, notas: "", criadoEm: nowISO(), ...carimbo()
+      });
+    }
+    closeModal();
+    toast(porc > 0 ? `Feito! ${porc} porções em Prontos.` : "Feito! Estoque atualizado.");
+  } catch (e) { reportErr(e); }
+}
+
+// ---------------------------------------------------------------- NOTA / PREÇO
+function openNotaModal() {
+  openModal(`${modalHead("Lançar nota de compra")}
+  <div class="stack">
+    <p class="muted small">Digite ou cole uma linha por produto: <code>nome | quantidade | preço unitário | validade (opcional)</code>. Ex.: <code>Atum sólido | 4 | 7,39 | 2027-08-15</code>. A leitura pelo QR Code da NFC-e fica para a próxima versão.</p>
+    <div class="grid-2"><div><label class="label">Mercado</label><input id="nMercado" maxlength="40" placeholder="Ex.: Carrefour Brooklin" /></div><div><label class="label">Data</label><input id="nData" type="date" value="${esc(todayISO())}" /></div></div>
+    <textarea id="nTexto" rows="5" maxlength="6000" placeholder="Leite UHT integral | 12 | 4,79"></textarea>
+    <button type="button" class="btn btn-outline" data-act="nota-parse">Conferir linhas</button>
+    <div id="notaPreview" class="stack-sm"></div>
+  </div>`);
+}
+function parseNota() {
+  const linhas = fval("nTexto").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 80);
+  const rows = linhas.map((l) => {
+    const p = l.split(/\s*[|;]\s*/);
+    const nome = clamp(p[0], 80);
+    const best = melhorItem(nome);
+    return { nome, qtd: num(p[1], 1), preco: num(p[2], 0), validade: /^\d{4}-\d{2}-\d{2}$/.test(p[3] || "") ? p[3] : "", itemId: best?.id || "" };
+  });
+  $("#notaPreview").innerHTML = rows.length ? `
+    ${rows.map((r) => `<div class="card nota-row" style="padding:10px">
+      <div class="small strong">${esc(r.nome)}</div>
+      <div class="grid-3" style="margin-top:6px">
+        <select class="n-item" aria-label="Item"><option value="">Ignorar esta linha</option><option value="__novo" ${r.itemId ? "" : "selected"}>+ Criar item novo</option>${state.itens.map((i) => opt(i.id, i.nome, i.id === r.itemId)).join("")}</select>
+        <input class="n-qtd" type="number" min="0" step="0.5" value="${esc(r.qtd)}" aria-label="Quantidade" />
+        <input class="n-preco" type="number" min="0" step="0.01" value="${esc(r.preco)}" aria-label="Preço unitário" />
+      </div>
+      <input class="n-val" type="date" value="${esc(r.validade)}" style="margin-top:6px" aria-label="Validade" />
+      <input class="n-nome" type="hidden" value="${esc(r.nome)}" />
+    </div>`).join("")}
+    <div class="modal-foot"><span class="muted tiny">Confira o item de destino de cada linha.</span><button type="button" class="btn btn-primary" data-act="nota-save">Lançar no estoque</button></div>` : `<p class="muted small">Nenhuma linha reconhecida.</p>`;
+}
+async function saveNota() {
+  const mercado = clamp(fval("nMercado"), 40);
+  const data = fval("nData") || todayISO();
+  let n = 0;
+  try {
+    for (const row of $$(".nota-row")) {
+      let itemId = $(".n-item", row).value;
+      const qtd = Math.max(0, num($(".n-qtd", row).value));
+      const preco = Math.max(0, num($(".n-preco", row).value));
+      const val = $(".n-val", row).value;
+      const nome = $(".n-nome", row).value;
+      if (!itemId) continue;
+      if (itemId === "__novo") itemId = await S().add(P(), "itens", novoItem({ nome, conferido: true }));
+      if (qtd > 0) await ajustarEstoque(itemId, qtd, val || undefined);
+      if (preco > 0) await S().add(P(), "historico_precos", { itemId, nome, preco: round2(preco), mercado, data, origem: "nota", por: quem(), criadoEm: nowISO() });
+      n++;
+    }
+    closeModal();
+    toast(`${n} linha(s) lançadas.`);
+  } catch (e) { reportErr(e); }
+}
+function openPrecoModal() {
+  openModal(`${modalHead("Registrar preço visto")}
+  <form id="precoForm" class="stack">
+    <div><label class="label">Item</label><select id="prItem" required>${state.itens.map((i) => opt(i.id, `${i.nome} (${i.unidade})`)).join("")}</select></div>
+    <div class="grid-3">
+      <div><label class="label">Preço (R$ por unidade)</label><input id="prPreco" type="number" min="0" step="0.01" required /></div>
+      <div><label class="label">Mercado</label><input id="prMerc" maxlength="40" /></div>
+      <div><label class="label">Data</label><input id="prData" type="date" value="${esc(todayISO())}" /></div>
+    </div>
+    <div class="modal-foot"><span></span><button type="submit" class="btn btn-primary">Salvar</button></div>
+  </form>`);
+}
+async function savePreco() {
+  const it = itemById(fval("prItem"));
+  const preco = num(fval("prPreco"));
+  if (!it || preco <= 0) return toast("Informe item e preço.", true);
+  try {
+    await S().add(P(), "historico_precos", { itemId: it.id, nome: it.nome, preco: round2(preco), unidade: it.unidade, mercado: clamp(fval("prMerc"), 40), data: fval("prData") || todayISO(), origem: "manual", por: quem(), criadoEm: nowISO() });
+    closeModal();
+    toast("Preço registrado.");
+  } catch (e) { reportErr(e); }
+}
+
+// ---------------------------------------------------------------- RÓTULOS
+function openRotuloModal() {
+  openModal(`${modalHead("Guia de rótulos")}
+  <form id="rotuloForm" class="stack">
+    <div><label class="label">Marca, produto ou regra</label><input id="roNome" required maxlength="80" placeholder="Ex.: Passata marca X" /></div>
+    <div class="grid-2"><div><label class="label">Classificação</label><select id="roTier">${opt("aprovadas", "Aprovada")}${opt("atencao", "Atenção")}${opt("evitar", "Evitar")}</select></div>
+    <div><label class="label">O que diz o rótulo</label><input id="roNota" maxlength="160" placeholder="Ex.: só tomate e sal" /></div></div>
+    <div class="modal-foot"><span></span><button type="submit" class="btn btn-primary">Adicionar</button></div>
+  </form>`);
+}
+async function saveRotulo() {
+  try {
+    await S().add(P(), "guia_rotulos", { nome: clamp(fval("roNome"), 80), tier: fval("roTier"), nota: clamp(fval("roNota"), 160), origem: "manual", ...carimbo() });
+    closeModal();
+  } catch (e) { reportErr(e); }
+}
+
+// ---------------------------------------------------------------- AJUSTES
+function openSettings() {
+  const p = state.pantry;
+  const souDono = p.dono === state.user.uid;
+  const membros = (p.membros || []).map((uid) => ({ uid, nome: p.membrosInfo?.[uid]?.nome || "Membro" }));
+  openModal(`${modalHead("Ajustes da despensa")}
+  <form id="settingsForm" class="stack">
+    <div><label class="label">Nome</label><input id="sNome" maxlength="40" required value="${esc(p.nome)}" /></div>
+    <div class="grid-3">
+      <div><label class="label">Bairro</label><input id="sBairro" maxlength="40" value="${esc(p.perfil?.bairro)}" /></div>
+      <div><label class="label">Cidade / UF</label><input id="sCidade" maxlength="40" value="${esc(p.perfil?.cidade_uf)}" /></div>
+      <div><label class="label">CEP (para o agente)</label><input id="sCep" maxlength="9" value="${esc(p.perfil?.cep)}" /></div>
+    </div>
+    <div><label class="label">Reserva padrão da casa</label><select id="sMeta">
+      ${[[0, "Sem reserva (só repor o que acabar)"], [2, "2 semanas"], [4, "1 mês"], [8, "2 meses"], [12, "3 meses"], [26, "6 meses"]].map(([v, l]) => opt(v, l, num(p.metaPadraoSemanas, 12) === v)).join("")}
+    </select><p class="muted tiny">Vale para todos os itens de despensa que usam o padrão da casa.</p></div>
+    <div class="modal-foot"><span></span><button type="submit" class="btn btn-primary">Salvar</button></div>
+  </form>
+  <div class="divider" style="margin:18px 0"></div>
+  <div class="stack-sm">
+    <h3>Membros</h3>
+    ${membros.map((m) => `<div class="list-row"><span>${esc(m.nome)}${m.uid === p.dono ? ' <span class="pill pill-soft">dono</span>' : ""}${m.uid === state.user.uid ? ' <span class="muted tiny">(você)</span>' : ""}</span>
+      ${souDono && m.uid !== p.dono ? `<button type="button" class="btn btn-danger btn-sm" data-act="member-remove" data-id="${esc(m.uid)}">Remover</button>` : ""}</div>`).join("")}
+    <button type="button" class="btn btn-outline" data-act="invite">Gerar convite (uso único, vale 7 dias)</button>
+    <div id="inviteBox"></div>
+    ${!souDono ? `<button type="button" class="btn btn-danger btn-sm" data-act="leave">Sair desta despensa</button>` : ""}
+  </div>
+  ${souDono ? `<div class="divider" style="margin:18px 0"></div>
+  <form id="agentForm" class="stack-sm">
+    <h3>Agente de preços</h3>
+    <p class="muted small">Cole aqui o UID da conta própria do agente (Firebase › Authentication). Ele só lê a lista e grava preços e a sugestão do dia — não mexe no estoque nem nos membros.</p>
+    <div class="row"><input id="sAgente" maxlength="128" autocomplete="off" spellcheck="false" value="${esc(p.agente || "")}" placeholder="UID do agente (vazio = sem agente)" /><button type="submit" class="btn btn-dark">Salvar</button></div>
+    <p class="muted tiny">ID desta despensa (para o comando do agente): <code>${esc(state.pantryId)}</code></p>
+  </form>` : ""}`);
+}
+async function saveSettings() {
+  try {
+    await S().updatePantry(P(), {
+      nome: clamp(fval("sNome"), 40) || state.pantry.nome,
+      perfil: { bairro: clamp(fval("sBairro"), 40), cidade_uf: clamp(fval("sCidade"), 40), cep: clamp(fval("sCep"), 9) },
+      metaPadraoSemanas: num(fval("sMeta"), 12)
+    });
+    closeModal();
+    toast("Ajustes salvos.");
+  } catch (e) { reportErr(e); }
+}
+async function saveAgent() {
+  const v = fval("sAgente").trim();
+  if (v && !/^[A-Za-z0-9_-]{10,128}$/.test(v)) return toast("UID inválido.", true);
+  try {
+    await S().updatePantry(P(), { agente: v || null });
+    toast(v ? "Agente vinculado." : "Agente removido.");
+  } catch (e) { reportErr(e); }
+}
+async function makeInvite() {
+  try {
+    const code = await S().createInvite(P());
+    const link = `${location.origin}${location.pathname}?convite=${code}`;
+    $("#inviteBox").innerHTML = `<div class="card card-soft stack-sm"><div class="small">Mande para a pessoa (só funciona uma vez, por 7 dias):</div>
+      <input readonly value="${esc(link)}" id="inviteLink" /><div class="row"><button type="button" class="btn btn-primary btn-sm" data-act="copy-invite">Copiar link</button><span class="muted tiny">Código: ${esc(code)}</span></div></div>`;
+  } catch (e) { reportErr(e); }
+}
+
+// ============================================================================
+// VOZ — reconhecimento do navegador + regras (sem IA)
+// ============================================================================
+const NUMEROS = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12, quinze: 15, vinte: 20, meia: 0.5, meio: 0.5 };
+const UNIDADES = new Set("lata latas pacote pacotes pct caixa caixas caixinha caixinhas unidade unidades unid kg quilo quilos kilo kilos g grama gramas litro litros l pote potes bandeja bandejas cubo cubos porcao porcoes marmita marmitas garrafa garrafas saco sacos vidro vidros duzia duzias fatia fatias rolo rolos".split(" "));
+const PALAVRAS_VAZIAS = new Set("o a os as de do da dos das um uma uns umas em no na nos nas com pra para ai la aqui mais todo toda todos todas tudo que ja tambem hoje agora casa nosso nossa meu minha ta esta estao tao ainda so eu nos gente ele ela agente".split(" "));
+const VERBOS = [
+  { kind: "acabando", re: /\b(quase acabando|(?:ta|esta|estao|tao) acabando|acabando|(?:ta|esta) no fim|terminando)\b/ },
+  { kind: "acabou", re: /\b(acabou|acabaram|terminou|terminaram|nao tem mais|zerou|zeraram)\b/ },
+  { kind: "comprei", re: /\b(comprei|compramos|chegou|chegaram|repus|repusemos|ganhei|ganhamos)\b/ },
+  { kind: "usei", re: /\b(usei|usamos|gastei|gastamos|consumi|consumimos|comi|comemos|tirei|tiramos|descongelei|descongelamos|abri|abrimos)\b/ },
+  { kind: "lista", re: /\b(coloca|coloque|adiciona|adicione|bota|bote|poe|ponha|inclui|inclua)\b|\bprecisa comprar\b|\bpra comprar\b|\bfalta\b|\bfaltando\b/ },
+  { kind: "tem", re: /\b(tem de novo|reabasteci|reabastecemos)\b/ }
+];
+const ROTULO_ACAO = { acabou: "Acabou", acabando: "Acabando", comprei: "Comprei", usei: "Usei", lista: "Pôr na lista", tem: "Tem de novo" };
+const radical = (w) => w.replace(/(oes|aes)$/, "ao").replace(/(ns)$/, "m").replace(/s$/, "");
+const tokens = (s) => norm(s).replace(/[^a-z0-9 ]/g, " ").split(" ").filter((w) => w && !PALAVRAS_VAZIAS.has(w) && !UNIDADES.has(w)).map(radical);
+
+function melhorAlvo(frase, segOriginal, kind) {
+  const pt = tokens(frase);
+  if (!pt.length) return null;
+  const querPronto = /\b(marmita|marmitas|cubo|cubos|porcao|porcoes|pronta|pronto)\b/.test(segOriginal);
+  const cands = [
+    ...state.itens.map((i) => ({ col: "itens", id: i.id, nome: i.nome })),
+    ...(["usei", "acabou", "comprei"].includes(kind) ? state.prontos.map((p) => ({ col: "prontos", id: p.id, nome: p.nome })) : [])
+  ];
+  let best = null;
+  for (const c of cands) {
+    const ct = tokens(c.nome);
+    if (!ct.length) continue;
+    const hits = ct.filter((t) => pt.includes(t)).length;
+    if (!hits) continue;
+    let score = hits / ct.length + 0.3 * (hits / pt.length);
+    if (c.col === "prontos" && querPronto) score += 0.5;
+    if (c.col === "itens" && querPronto) score -= 0.2;
+    if (!best || score > best.score) best = { ...c, score };
+  }
+  return best && best.score >= 0.45 ? best : null;
+}
+function melhorItem(nome) {
+  const r = melhorAlvo(nome, "", "lista");
+  return r && r.col === "itens" ? itemById(r.id) : null;
+}
+
+function interpretarFala(texto) {
+  const t = norm(texto).replace(/[.;!?]/g, ",");
+  const segs = t.split(/,|\be\b|\btambem\b|\bdepois\b/).map((s) => s.trim()).filter(Boolean);
+  const acoes = [], naoEntendi = [];
+  let ultimoVerbo = null;
+  for (const seg of segs) {
+    let kind = null, resto = seg;
+    for (const v of VERBOS) {
+      const m = resto.match(v.re);
+      if (m) { kind = v.kind; resto = resto.slice(0, m.index) + " " + resto.slice(m.index + m[0].length); break; }
+    }
+    if (kind === "lista") resto = resto.replace(/\b(na|a)?\s*lista( de compras)?\b/g, " ");
+    if (!kind) kind = ultimoVerbo;
+    if (!kind) { naoEntendi.push(seg); continue; }
+    ultimoVerbo = kind;
+    let qtd = null;
+    const keep = [];
+    for (const w of resto.split(/\s+/).filter(Boolean)) {
+      if (qtd === null && /^\d+([.,]\d+)?$/.test(w)) { qtd = num(w); continue; }
+      if (qtd === null && NUMEROS[w] !== undefined) { qtd = NUMEROS[w]; continue; }
+      keep.push(w);
+    }
+    const alvo = melhorAlvo(keep.join(" "), seg, kind);
+    if (!alvo) { naoEntendi.push(seg); continue; }
+    acoes.push({ kind, col: alvo.col, id: alvo.id, nome: alvo.nome, qtd: qtd ?? 1 });
+  }
+  return { acoes, naoEntendi };
+}
+
+let recog = null;
+function openVoiceModal() {
+  const temVoz = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+  openModal(`${modalHead("Falar com a despensa")}
+  <div class="stack" style="text-align:center">
+    ${temVoz ? `<button type="button" class="mic" id="micBtn" data-act="mic" aria-label="Gravar">🎤</button><div class="muted small" id="micHint">Toque e fale. Ex.: "acabou o leite e o requeijão, comprei 4 latas de milho, usei 2 cubos de carne moída"</div>`
+    : `<div class="note">Este navegador não tem reconhecimento de voz. Digite o comando abaixo (no celular, o microfone do teclado também funciona).</div>`}
+    <textarea id="vozTexto" rows="3" maxlength="500" placeholder="O que mudou na despensa?" style="text-align:left"></textarea>
+    <button type="button" class="btn btn-outline" data-act="voz-interpretar">Interpretar</button>
+    <div id="vozPreview" style="text-align:left"></div>
+  </div>`);
+}
+function startVoice() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return;
+  if (recog) return stopVoice();
+  recog = new SR();
+  recog.lang = "pt-BR";
+  recog.interimResults = true;
+  recog.continuous = false;
+  let finalTxt = $("#vozTexto").value ? $("#vozTexto").value + ", " : "";
+  recog.onresult = (ev) => {
+    let interim = "";
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const r = ev.results[i];
+      if (r.isFinal) finalTxt += r[0].transcript + " "; else interim += r[0].transcript;
+    }
+    const box = $("#vozTexto");
+    if (box) box.value = (finalTxt + interim).trim();
+  };
+  recog.onerror = (e) => { if (e.error === "not-allowed") toast("Permita o uso do microfone para este site.", true); };
+  recog.onend = () => {
+    recog = null;
+    $("#micBtn")?.classList.remove("listening");
+    if ($("#vozTexto")?.value.trim()) previewVoz();
+  };
+  $("#micBtn")?.classList.add("listening");
+  recog.start();
+}
+function stopVoice() { try { recog?.stop(); } catch {} recog = null; }
+function previewVoz() {
+  const { acoes, naoEntendi } = interpretarFala(fval("vozTexto"));
+  state._vozAcoes = acoes;
+  $("#vozPreview").innerHTML = `
+    ${acoes.length ? `<div class="card stack-sm"><div class="strong small">Entendi assim — desmarque o que estiver errado:</div>
+      ${acoes.map((a, i) => `<label class="check"><input type="checkbox" class="voz-ok" data-i="${i}" checked /><span><span class="strong">${esc(ROTULO_ACAO[a.kind])}</span>${["comprei", "usei"].includes(a.kind) ? " " + fmtNum(a.qtd) : ""} · ${esc(a.nome)}${a.col === "prontos" ? ' <span class="muted tiny">(pronto)</span>' : ""}</span></label>`).join("")}
+      <button type="button" class="btn btn-primary" data-act="voz-aplicar">Aplicar</button></div>` : ""}
+    ${naoEntendi.length ? `<div class="note" style="margin-top:8px">Não entendi: ${esc(naoEntendi.join(" / "))}. Tente "acabou X", "comprei 2 X", "usei 1 X", "põe X na lista".</div>` : ""}`;
+}
+async function aplicarVoz() {
+  const marcadas = $$(".voz-ok").filter((c) => c.checked).map((c) => state._vozAcoes[num(c.dataset.i)]).filter(Boolean);
+  for (const a of marcadas) {
+    if (a.col === "prontos") {
+      if (a.kind === "usei") await ajustarPronto(a.id, -a.qtd);
+      else if (a.kind === "acabou") await ajustarPronto(a.id, -9999);
+      else if (a.kind === "comprei") await ajustarPronto(a.id, a.qtd);
+      continue;
+    }
+    if (a.kind === "acabou") await marcarAcabou(a.id);
+    else if (a.kind === "acabando") {
+      const it = itemById(a.id);
+      if (it && tipoDe(it) === "recorrente") await setEstado(a.id, "acabando"); else await porNaLista(a.id);
+    } else if (a.kind === "comprei") await ajustarEstoque(a.id, a.qtd);
+    else if (a.kind === "usei") await ajustarEstoque(a.id, -a.qtd);
+    else if (a.kind === "lista") await porNaLista(a.id);
+    else if (a.kind === "tem") await setEstado(a.id, "tem");
+  }
+  closeModal();
+  toast(`${marcadas.length} alteração(ões) aplicadas.`);
+}
+
+// ============================================================================
+// EVENTOS (delegação — nada de onclick com dados no HTML)
+// ============================================================================
+document.addEventListener("click", async (ev) => {
+  const el = ev.target.closest("[data-act]");
+  if (!el) {
+    if (ev.target.id === "modal") closeModal();
+    return;
+  }
+  const act = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
+  switch (act) {
+    case "login-google": return loginGoogle();
+    case "auth-mode": return setAuthMode(el.dataset.mode);
+    case "demo": return startSession(createMemoryStore());
+    case "logout": return logout();
+    case "open-pantry": return openPantry(id);
+    case "switch-pantry": return goPantries();
+    case "tab": return setTab(el.dataset.tab);
+    case "filtro-tipo": state.filtroTipo = v; return renderTab();
+    case "estado": return setEstado(id, v);
+    case "ajustar": return ajustarEstoque(id, num(v));
+    case "acabou": return marcarAcabou(id);
+    case "lista-add": return porNaLista(id);
+    case "comprei": {
+      const inp = $(`[data-qtd-for="${CSS.escape(id)}"]`);
+      return ajustarEstoque(id, Math.max(0, num(inp?.value, 1)) || 1);
+    }
+    case "item-new": return openModal(`${modalHead("Adicionar item")}<div class="stack"><button type="button" class="btn btn-primary btn-block" data-act="catalog">Do catálogo (já vem com validade e conservação)</button><button type="button" class="btn btn-outline btn-block" data-act="item-new-blank">Criar à mão</button></div>`);
+    case "item-new-blank": return openItemModal(null);
+    case "item-edit": return openItemModal(id);
+    case "item-del":
+      if (confirm("Excluir este item?")) { try { await S().remove(P(), "itens", id); closeModal(); } catch (e) { reportErr(e); } }
+      return;
+    case "lote-add": return $("#lotesBox").insertAdjacentHTML("beforeend", loteRow(1, ""));
+    case "lote-del": return el.closest(".lote-row")?.remove();
+    case "catalog": return openCatalogModal(false);
+    case "pronto-new": return openProntoModal(null);
+    case "pronto-edit": return openProntoModal(id);
+    case "pronto-ajustar": return ajustarPronto(id, num(v));
+    case "pronto-del":
+      if (confirm("Excluir este preparo?")) { try { await S().remove(P(), "prontos", id); closeModal(); } catch (e) { reportErr(e); } }
+      return;
+    case "receita-new": return openReceitaModal(null);
+    case "receita-edit": return openReceitaModal(id);
+    case "receita-fiz": return openFizModal(id);
+    case "receita-faltantes": {
+      const r = state.receitas.find((x) => x.id === id);
+      const f = r ? analisaReceita(r).filter((x) => x.itemId) : [];
+      for (const x of f) await porNaLista(x.itemId);
+      return toast(`${f.length} item(ns) na lista.`);
+    }
+    case "receita-del":
+      if (confirm("Excluir esta receita?")) { try { await S().remove(P(), "receitas", id); closeModal(); } catch (e) { reportErr(e); } }
+      return;
+    case "ing-add": return $("#ingBox").insertAdjacentHTML("beforeend", ingRow());
+    case "ing-del": return el.closest(".ing-row")?.remove();
+    case "nota": return openNotaModal();
+    case "nota-parse": return parseNota();
+    case "nota-save": return saveNota();
+    case "preco-novo": return state.itens.length ? openPrecoModal() : toast("Cadastre itens primeiro.");
+    case "rotulo-new": return openRotuloModal();
+    case "rotulo-aprovar": try { await S().update(P(), "guia_rotulos", id, { tier: "aprovadas", ...carimbo() }); } catch (e) { reportErr(e); } return;
+    case "rotulo-del": try { await S().remove(P(), "guia_rotulos", id); } catch (e) { reportErr(e); } return;
+    case "settings": return openSettings();
+    case "invite": return makeInvite();
+    case "copy-invite": try { await navigator.clipboard.writeText(fval("inviteLink")); toast("Link copiado."); } catch { $("#inviteLink").select(); } return;
+    case "member-remove":
+      if (confirm("Remover esta pessoa da despensa?")) { try { await S().removeMember(P(), id); toast("Removido."); closeModal(); } catch (e) { reportErr(e); } }
+      return;
+    case "leave":
+      if (confirm("Sair desta despensa? Você precisará de um novo convite para voltar.")) { try { await S().leavePantry(P()); goPantries(); } catch (e) { reportErr(e); } }
+      return;
+    case "voice-open": return openVoiceModal();
+    case "mic": return startVoice();
+    case "voz-interpretar": return previewVoz();
+    case "voz-aplicar": return aplicarVoz();
+    case "modal-close": return closeModal();
+  }
+});
+
+document.addEventListener("submit", (ev) => {
+  const f = ev.target;
+  const handlers = {
+    emailForm: loginEmail,
+    createForm: createPantry,
+    joinForm: joinPantry
+  };
+  if (handlers[f.id]) return handlers[f.id](ev);
+  ev.preventDefault();
+  const modalHandlers = {
+    itemForm: () => saveItem(f),
+    catalogForm: () => saveCatalog(f),
+    prontoForm: () => savePronto(f),
+    receitaForm: () => saveReceita(f),
+    fizForm: () => saveFiz(f),
+    precoForm: () => savePreco(),
+    rotuloForm: () => saveRotulo(),
+    settingsForm: () => saveSettings(),
+    agentForm: () => saveAgent()
+  };
+  modalHandlers[f.id]?.();
+});
+
+document.addEventListener("input", (ev) => {
+  if (ev.target.dataset.input === "busca") {
+    state.busca = ev.target.value;
+    const pos = ev.target.selectionStart;
+    $("#tabContent").innerHTML = (state.tab === "guia" ? renderGuia : renderEstoque)();
+    const box = $("[data-input=busca]");
+    if (box) { box.focus(); box.setSelectionRange(pos, pos); }
+  }
+});
+document.addEventListener("change", (ev) => {
+  if (ev.target.dataset.change === "filtro-cat") {
+    state.filtroCat = ev.target.value;
+    ev.target.blur();
+    renderTab();
+  }
+});
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !$("#modal").classList.contains("hidden")) closeModal(); });
+
+// Exposto só para testes automatizados (não altera dados).
+window.__despensa = { interpretarFala, statusDe, metaDe, tipoDe, consumirLotes, state };
+
+boot();
