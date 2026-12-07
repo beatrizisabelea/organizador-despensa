@@ -380,7 +380,9 @@ const state = {
   dashboard: null,
   tab: "estoque",
   filtroTipo: "todos",
-  filtroCat: "",
+  filtroCats: [],
+  ordem: "alfa",
+  catOpen: false,
   busca: "",
   unsub: [],
   unsubPantries: null
@@ -648,7 +650,7 @@ function renderEstoque() {
   const q = norm(state.busca);
   const lista = state.itens.filter((it) => {
     if (state.filtroTipo !== "todos" && tipoDe(it) !== state.filtroTipo) return false;
-    if (state.filtroCat && it.categoria !== state.filtroCat) return false;
+    if (state.filtroCats.length && !state.filtroCats.includes(it.categoria)) return false;
     if (q && !norm(`${it.nome} ${it.marcaFixa}`).includes(q)) return false;
     return true;
   });
@@ -658,7 +660,8 @@ function renderEstoque() {
   const filtros = `
     <div class="filters">
       ${["todos", "despensa", "recorrente"].map((t) => `<button type="button" class="chip ${state.filtroTipo === t ? "active" : ""}" data-act="filtro-tipo" data-v="${t}">${{ todos: "Todos", despensa: "Despensa", recorrente: "Recorrentes" }[t]}</button>`).join("")}
-      <select data-change="filtro-cat"><option value="">Todas as categorias</option>${CATEGORIAS.map((c) => `<option ${state.filtroCat === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      ${dropdownCategorias()}
+      <div class="seg"><button type="button" class="seg-btn ${state.ordem === "alfa" ? "active" : ""}" data-act="ordem" data-v="alfa">A–Z</button><button type="button" class="seg-btn ${state.ordem === "categoria" ? "active" : ""}" data-act="ordem" data-v="categoria">Categoria</button></div>
       <input type="search" data-input="busca" placeholder="Buscar item ou marca…" value="${esc(state.busca)}" />
     </div>`;
 
@@ -669,7 +672,7 @@ function renderEstoque() {
       <button type="button" class="btn btn-outline" data-act="item-new-blank">Criar item à mão</button></div></div>`;
   }
 
-  const recCards = recorrentes.map((it) => {
+  const recCard = (it) => {
     const st = statusDe(it);
     return `<div class="card item-card">
       <div class="top"><div><div class="item-name">${esc(it.nome)}</div><div class="muted tiny">${esc(it.categoria)} · ${esc(it.armazenamento)}</div></div>${pillHtml(st)}</div>
@@ -678,9 +681,9 @@ function renderEstoque() {
       </div>
       <div class="row-between"><span class="muted tiny">${it.atualizadoPor ? "por " + esc(it.atualizadoPor) + " · " + esc(fmtDateTime(it.atualizadoEm)) : ""}</span><button type="button" class="link small" data-act="item-edit" data-id="${esc(it.id)}">Editar</button></div>
     </div>`;
-  }).join("");
+  };
 
-  const despCards = despensa.map((it) => {
+  const despCard = (it) => {
     const st = statusDe(it);
     const meta = metaDe(it);
     const pct = meta > 0 ? Math.min(100, Math.round((num(it.estoque) / meta) * 100)) : 100;
@@ -702,13 +705,32 @@ function renderEstoque() {
         <button type="button" class="link small" data-act="item-edit" data-id="${esc(it.id)}">Editar</button>
       </div>
     </div>`;
-  }).join("");
+  };
 
   return filtros + `
-    ${recorrentes.length ? `<div class="section-title"><h2>Recorrentes</h2><span class="muted small">Geladeira e itens que duram pouco</span></div><div class="cards">${recCards}</div>` : ""}
-    ${despensa.length ? `<div class="section-title"><h2>Despensa</h2><span class="muted small">Estoque com meta e validade (FIFO)</span></div><div class="cards">${despCards}</div>` : ""}
+    ${recorrentes.length ? `<div class="section-title"><h2>Recorrentes</h2><span class="muted small">Geladeira e itens que duram pouco</span></div>${agrupar(recorrentes, recCard)}` : ""}
+    ${despensa.length ? `<div class="section-title"><h2>Despensa</h2><span class="muted small">Estoque com meta e validade (FIFO)</span></div>${agrupar(despensa, despCard)}` : ""}
     ${!lista.length ? `<div class="card empty">Nenhum item com esses filtros.</div>` : ""}
     <div class="row" style="margin-top:18px"><button type="button" class="btn btn-outline" data-act="catalog">+ Do catálogo</button></div>`;
+}
+
+function agrupar(arr, cardFn) {
+  if (state.ordem !== "categoria") return `<div class="cards">${arr.map(cardFn).join("")}</div>`;
+  const cats = [...new Set([...CATEGORIAS, ...arr.map((i) => i.categoria)])].filter((c) => arr.some((i) => i.categoria === c));
+  return cats.map((c) => `<div class="cat-head">${esc(c)}</div><div class="cards">${arr.filter((i) => i.categoria === c).map(cardFn).join("")}</div>`).join("");
+}
+function dropdownCategorias() {
+  const n = state.filtroCats.length;
+  const conta = (c) => state.itens.filter((i) => i.categoria === c).length;
+  const cats = [...new Set([...CATEGORIAS, ...state.itens.map((i) => i.categoria)])];
+  return `<div class="dd">
+    <button type="button" class="chip ${n ? "active" : ""}" data-act="cat-toggle" aria-expanded="${state.catOpen}">${n ? `Categorias (${n})` : "Todas as categorias"} ▾</button>
+    ${state.catOpen ? `<div class="dd-panel">
+      <input type="search" data-input="cat-busca" placeholder="Buscar categoria…" autocomplete="off" />
+      <div class="dd-list">${cats.map((c) => `<label class="check dd-opt" data-nome="${esc(norm(c))}"><input type="checkbox" data-change="cat" value="${esc(c)}" ${state.filtroCats.includes(c) ? "checked" : ""} /> <span>${esc(c)} <span class="muted tiny">${conta(c)}</span></span></label>`).join("")}</div>
+      <div class="row-between"><button type="button" class="link small" data-act="cat-clear">Limpar</button><button type="button" class="btn btn-primary btn-sm" data-act="cat-toggle">Pronto</button></div>
+    </div>` : ""}
+  </div>`;
 }
 
 // ---------------------------------------------------------------- COMPRAS
@@ -1000,7 +1022,7 @@ const loteRow = (qtd = 1, validade = "") => `<div class="row lote-row"><input ty
 function historicoDoItem(id) {
   const h = state.historico.filter((x) => x.itemId === id).slice(0, 6);
   if (!h.length) return "";
-  return `<div><span class="label">Últimos preços</span>${h.map((x) => `<div class="small">${esc(fmtDate(x.data))} · ${esc(brl(x.preco))}${x.precoBase ? " (" + esc(fmtBase(x.precoBase, x.base)) + ")" : ""} · ${esc(x.mercado || "?")} <span class="muted tiny">(${esc(x.origem || "")}${x.por ? ", " + esc(x.por) : ""})</span></div>`).join("")}</div>`;
+  return `<div><span class="label">Últimos preços</span>${h.map((x) => `<div class="small">${esc(fmtDate(x.data))} · ${esc(brl(x.preco))}${x.precoBase ? " (" + esc(fmtBase(x.precoBase, x.base)) + ")" : ""} · ${esc(x.mercado || "?")} <span class="muted tiny">(${esc(x.origem || "")}${x.por ? ", " + esc(x.por) : ""})${x.corrigidoPor ? ` · corrigido por ${esc(x.corrigidoPor)}${x.precoOriginal !== undefined ? " (era " + esc(brl(x.precoOriginal)) + ")" : ""}${x.motivoCorrecao ? ": " + esc(clamp(x.motivoCorrecao, 120)) : ""}` : ""}</span></div>`).join("")}</div>`;
 }
 
 async function saveItem(form) {
@@ -1051,8 +1073,8 @@ function openCatalogModal(primeiraVez = false) {
     <p class="muted small">Marque o que a casa usa. Validade, forma de guardar e consumo sugerido já vêm preenchidos — dá para ajustar depois em cada item. Os itens da despensa entram como "Conferir estoque" até você informar quanto tem.</p>
     <form id="catalogForm" class="stack">
       ${Object.entries(porCat).map(([cat, arr]) => `<fieldset><legend>${esc(cat)}</legend>
-        ${arr.map((c) => `<label class="check"><input type="checkbox" value="${esc(c.id)}" ${existentes.has(c.id) ? "disabled checked" : ""} />
-          <span>${esc(c.nome)} <span class="muted tiny">· ${esc(c.armazenamento)} · ~${fmtNum(c.validadeDias)} dias · ${tipoAuto(c) === "despensa" ? "despensa" : "recorrente"}</span></span></label>`).join("")}
+        ${[...arr].sort((a, b) => existentes.has(a.id) - existentes.has(b.id)).map((c) => `<label class="check"><input type="checkbox" value="${esc(c.id)}" ${existentes.has(c.id) ? "disabled checked" : ""} />
+          <span>${esc(c.nome)} ${existentes.has(c.id) ? '<span class="pill pill-soft">já na despensa</span>' : `<span class="muted tiny">· ${esc(c.armazenamento)} · ~${fmtNum(c.validadeDias)} dias · ${tipoAuto(c) === "despensa" ? "despensa" : "recorrente"}</span>`}</span></label>`).join("")}
       </fieldset>`).join("")}
       <div class="modal-foot"><button type="button" class="btn btn-outline" data-act="modal-close">Depois</button><button type="submit" class="btn btn-primary">Adicionar selecionados</button></div>
     </form>`);
@@ -1538,6 +1560,7 @@ async function aplicarVoz() {
 // EVENTOS (delegação — nada de onclick com dados no HTML)
 // ============================================================================
 document.addEventListener("click", async (ev) => {
+  if (state.catOpen && !ev.target.closest(".dd")) { state.catOpen = false; renderTab(); }
   const el = ev.target.closest("[data-act]");
   if (!el) {
     if (ev.target.id === "modal") closeModal();
@@ -1553,6 +1576,9 @@ document.addEventListener("click", async (ev) => {
     case "switch-pantry": return goPantries();
     case "tab": return setTab(el.dataset.tab);
     case "filtro-tipo": state.filtroTipo = v; return renderTab();
+    case "ordem": state.ordem = v; return renderTab();
+    case "cat-toggle": state.catOpen = !state.catOpen; return renderTab();
+    case "cat-clear": state.filtroCats = []; return renderTab();
     case "estado": return setEstado(id, v);
     case "ajustar": return ajustarEstoque(id, num(v));
     case "acabou": return marcarAcabou(id);
@@ -1640,6 +1666,11 @@ document.addEventListener("submit", (ev) => {
 });
 
 document.addEventListener("input", (ev) => {
+  if (ev.target.dataset.input === "cat-busca") {
+    const q = norm(ev.target.value);
+    $$(".dd-opt").forEach((o) => o.classList.toggle("hidden", !o.dataset.nome.includes(q)));
+    return;
+  }
   if (ev.target.dataset.input === "busca") {
     state.busca = ev.target.value;
     const pos = ev.target.selectionStart;
@@ -1649,10 +1680,14 @@ document.addEventListener("input", (ev) => {
   }
 });
 document.addEventListener("change", (ev) => {
-  if (ev.target.dataset.change === "filtro-cat") {
-    state.filtroCat = ev.target.value;
+  if (ev.target.dataset.change === "cat") {
+    const c = ev.target.value;
+    state.filtroCats = ev.target.checked ? [...new Set([...state.filtroCats, c])] : state.filtroCats.filter((x) => x !== c);
+    const q = $("[data-input=cat-busca]")?.value || "";
     ev.target.blur();
     renderTab();
+    const box = $("[data-input=cat-busca]");
+    if (box && q) { box.value = q; box.dispatchEvent(new Event("input", { bubbles: true })); }
   }
 });
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !$("#modal").classList.contains("hidden")) closeModal(); });
