@@ -13,6 +13,8 @@ const firebaseConfig = {
   appId: "1:785937846651:web:3cc22440933293f2bdadde"
 };
 const FB_VERSION = "10.12.5";
+// Chave pública de Web Push (Firebase › Project settings › Cloud Messaging › Web Push certificates). Não é segredo.
+const VAPID_KEY = "";
 
 // ============================================================================
 // UTILITÁRIOS
@@ -230,7 +232,7 @@ async function loadFirebase() {
     import(`${base}/firebase-firestore.js`)
   ]);
   const app = appMod.initializeApp(firebaseConfig);
-  fb = { auth: a.getAuth(app), db: fs.getFirestore(app), a, fs };
+  fb = { app, auth: a.getAuth(app), db: fs.getFirestore(app), a, fs };
   return fb;
 }
 
@@ -581,7 +583,17 @@ async function openPantry(pid) {
     s.watchCol(pid, "receitas", (a) => { state.receitas = a.sort((x, y) => x.nome.localeCompare(y.nome)); renderTab(); }),
     s.watchCol(pid, "guia_rotulos", (a) => { state.rotulos = a; renderTab(); }),
     s.watchCol(pid, "historico_precos", (a) => { state.historico = a; renderTab(); }, { orderBy: "data", dir: "desc", limit: 300 }),
-    s.watchDoc(pid, "dashboard_diario", "hoje", (d) => { state.dashboard = d; renderTab(); })
+    s.watchDoc(pid, "dashboard_diario", "hoje", (d) => {
+      state.dashboard = d;
+      const chave = "despensa_visto_" + pid;
+      let visto = null;
+      try { visto = localStorage.getItem(chave); } catch {}
+      if (d?.atualizadoEm && d.atualizadoEm !== visto) {
+        if (visto !== null) toast("Preços atualizados — veja a aba Compras.");
+        try { localStorage.setItem(chave, d.atualizadoEm); } catch {}
+      }
+      renderTab();
+    })
   );
   show("appShell");
   setTab(state.tab);
@@ -1343,6 +1355,17 @@ function openSettings() {
     <div class="modal-foot"><span></span><button type="submit" class="btn btn-primary">Salvar</button></div>
   </form>
   <div class="divider" style="margin:18px 0"></div>
+  <form id="monitorForm" class="stack-sm">
+    <h3>Monitor de preços</h3>
+    <label class="check"><input type="checkbox" id="mAtivo" ${p.monitor?.ativo === false ? "" : "checked"} /> <span>Buscar preços automaticamente</span></label>
+    <div class="grid-2">
+      <div><label class="label">Horário</label><input type="time" id="mHora" value="${esc(p.monitor?.horario || "19:30")}" /></div>
+      <div><label class="label">Dias</label><div class="row wrap-row">${["D", "S", "T", "Q", "Q", "S", "S"].map((d, i) => `<label class="radio"><input type="checkbox" name="mDia" value="${i}" ${(p.monitor?.dias || [0, 1, 2, 3, 4, 5, 6]).includes(i) ? "checked" : ""} />${d}</label>`).join("")}</div></div>
+    </div>
+    <p class="muted tiny">Roda no computador onde o monitor está instalado. Se ele estiver desligado no horário, busca quando ligar, no mesmo dia. Última busca: ${esc(state.dashboard?.atualizadoEm ? fmtDateTime(state.dashboard.atualizadoEm) : "nunca")}.</p>
+    <div class="row wrap-row"><button type="submit" class="btn btn-primary btn-sm">Salvar horário</button><button type="button" class="btn btn-outline btn-sm" data-act="notif-ativar">Ativar notificações neste aparelho</button></div>
+  </form>
+  <div class="divider" style="margin:18px 0"></div>
   <div class="stack-sm">
     <h3>Membros</h3>
     ${membros.map((m) => `<div class="list-row"><span>${esc(m.nome)}${m.uid === p.dono ? ' <span class="pill pill-soft">dono</span>' : ""}${m.uid === state.user.uid ? ' <span class="muted tiny">(você)</span>' : ""}</span>
@@ -1394,6 +1417,29 @@ async function delLocal(i) {
   const atual = locaisDaCasa();
   if (atual.length <= 1) return toast("Mantenha pelo menos um local.", true);
   try { await S().updatePantry(P(), { locais: atual.filter((_, k) => k !== i) }); openSettings(); } catch (e) { reportErr(e); }
+}
+async function saveMonitor() {
+  const dias = $$("input[name=mDia]:checked").map((c) => num(c.value));
+  const horario = /^\d{2}:\d{2}$/.test(fval("mHora")) ? fval("mHora") : "19:30";
+  try {
+    await S().updatePantry(P(), { monitor: { ativo: $("#mAtivo").checked, horario, dias } });
+    toast(dias.length ? "Horário do monitor salvo." : "Nenhum dia marcado: o monitor não vai buscar.");
+  } catch (e) { reportErr(e); }
+}
+async function ativarNotificacoes() {
+  if (state.store?.mode !== "cloud") return toast("Notificações só funcionam com login (fora do modo demonstração).", true);
+  if (!("Notification" in window) || !("serviceWorker" in navigator)) return toast("Este navegador não aceita notificações. No iPhone, adicione o app à Tela de Início e abra por lá.", true);
+  if (!VAPID_KEY) return toast("Falta configurar a chave VAPID no app.js (veja monitor/LEIA-ME.md).", true);
+  try {
+    if ((await Notification.requestPermission()) !== "granted") return toast("Permissão de notificação negada.", true);
+    const reg = await navigator.serviceWorker.register("firebase-messaging-sw.js");
+    const m = await import(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-messaging.js`);
+    const messaging = m.getMessaging(fb.app);
+    const token = await m.getToken(messaging, { vapidKey: VAPID_KEY, serviceWorkerRegistration: reg });
+    await fb.fs.setDoc(fb.fs.doc(fb.db, "despensas", P(), "notificacoes", state.user.uid), { token, nome: clamp(state.user.displayName, 40), atualizadoEm: nowISO() });
+    m.onMessage(messaging, (msg) => toast(msg.notification?.body || "Novidades nos preços."));
+    toast("Notificações ativadas neste aparelho.");
+  } catch (e) { reportErr(e); }
 }
 async function saveAgent() {
   const v = fval("sAgente").trim();
@@ -1625,6 +1671,7 @@ document.addEventListener("click", async (ev) => {
     case "rotulo-del": try { await S().remove(P(), "guia_rotulos", id); } catch (e) { reportErr(e); } return;
     case "settings": return openSettings();
     case "invite": return makeInvite();
+    case "notif-ativar": return ativarNotificacoes();
     case "local-del": return delLocal(num(v));
     case "copy-invite": try { await navigator.clipboard.writeText(fval("inviteLink")); toast("Link copiado."); } catch { $("#inviteLink").select(); } return;
     case "member-remove":
@@ -1660,7 +1707,8 @@ document.addEventListener("submit", (ev) => {
     rotuloForm: () => saveRotulo(),
     settingsForm: () => saveSettings(),
     agentForm: () => saveAgent(),
-    localForm: () => saveLocal()
+    localForm: () => saveLocal(),
+    monitorForm: () => saveMonitor()
   };
   modalHandlers[f.id]?.();
 });

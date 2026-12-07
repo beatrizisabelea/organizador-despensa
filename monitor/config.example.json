@@ -1,0 +1,13 @@
+{
+  "firebase_api_key": "AIzaSyCstQnzclXYAt4lZC-QHUWqPqCyrmGt-LQ",
+  "firebase_project": "planejamento-despensa",
+  "despensa_id": "COLE_AQUI_O_ID_DA_DESPENSA",
+  "agente_email": "seuemail+agente@gmail.com",
+  "agente_senha": "SENHA_DA_CONTA_DO_AGENTE",
+  "fcm_conta_servico": "conta-servico-fcm.json",
+  "app_url": "https://beatrizisabelea.github.io/organizador-despensa/",
+  "lojas": [
+    { "nome": "Mercado", "tipo": "vtex", "url": "https://mercado.carrefour.com.br", "ativa": true, "obs": "Carrefour" },
+    { "nome": "Mercado Livre", "tipo": "mercadolivre", "ativa": true }
+  ]
+}
