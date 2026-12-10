@@ -1242,16 +1242,32 @@ async function saveFiz(form) {
 function openNotaModal() {
   openModal(`${modalHead("Lançar nota de compra")}
   <div class="stack">
-    <p class="muted small">Digite ou cole uma linha por produto: <code>nome | quantidade | preço de 1 unidade | validade (opcional)</code> — o R$/kg ou R$/L sai do tamanho de embalagem cadastrado no item. Ex.: <code>Atum sólido | 4 | 7,39 | 2027-08-15</code>. A leitura pelo QR Code da NFC-e fica para a próxima versão.</p>
+    <p class="muted small">Digite ou cole uma linha por produto: <code>nome | quantidade | preço de 1 unidade | validade (opcional)</code> — o R$/kg ou R$/L sai do tamanho de embalagem cadastrado no item. Ex.: <code>Atum sólido | 4 | 7,39 | 2027-08-15</code>.<br><strong>Nota de loja física:</strong> aponte a câmera do celular para o QR Code da nota, abra a página da Fazenda, selecione todo o texto, copie e cole aqui. O app reconhece os itens sozinho.</p>
     <div class="grid-2"><div><label class="label">Mercado</label><input id="nMercado" maxlength="40" placeholder="Ex.: Carrefour Brooklin" /></div><div><label class="label">Data</label><input id="nData" type="date" value="${esc(todayISO())}" /></div></div>
     <textarea id="nTexto" rows="5" maxlength="6000" placeholder="Leite UHT integral | 12 | 4,79"></textarea>
     <button type="button" class="btn btn-outline" data-act="nota-parse">Conferir linhas</button>
     <div id="notaPreview" class="stack-sm"></div>
   </div>`);
 }
+// Lê o texto copiado da página da NFC-e (consulta pelo QR Code da nota) — ex.:
+// "LEITE UHT INTEGRAL 1L (Código: 7891234) Qtde.:2 UN: UN Vl. Unit.: 4,99 Vl. Total 9,98"
+function lerTextoNfce(texto) {
+  const t = texto.replace(/\s+/g, " ");
+  const re = /([^()]{3,120}?)\s*\(\s*C[óo]digo:?[^)]*\)\s*Qtde\.?:?\s*([\d.,]+)\s*UN:?\s*\S+\s*Vl\.?\s*Unit\.?:?\s*([\d.,]+)/gi;
+  const out = [];
+  let m;
+  while ((m = re.exec(t)) && out.length < 80) {
+    const nome = clamp(m[1].replace(/^.*?\d+[.,]\d{2}\s+/, "").trim(), 80);
+    const brNum = (v) => num(v.replace(/\.(?=\d{3}(\D|$))/g, ""));
+    out.push({ nome, qtd: brNum(m[2]), preco: brNum(m[3]) });
+  }
+  return out;
+}
 function parseNota() {
+  const nfce = lerTextoNfce(fval("nTexto"));
   const linhas = fval("nTexto").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 80);
-  const rows = linhas.map((l) => {
+  const brutas = nfce.length ? nfce.map((x) => `${x.nome}|${x.qtd}|${x.preco}`) : linhas;
+  const rows = brutas.map((l) => {
     const p = l.split(/\s*[|;]\s*/);
     const nome = clamp(p[0], 80);
     const best = melhorItem(nome);
