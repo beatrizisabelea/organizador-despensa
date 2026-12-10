@@ -203,7 +203,7 @@ def busca_mercadolivre_navegador(loja, termo):
     pg = pagina("https://www.mercadolivre.com.br")
     pg.goto("https://lista.mercadolivre.com.br/" + quote(termo.replace(" ", "-")), wait_until="domcontentloaded", timeout=45000)
     pg.wait_for_timeout(2000)
-    itens = pg.evaluate("""() => [...document.querySelectorAll('.poly-card, li.ui-search-layout__item')].slice(0, 15).map(c => {
+    itens = pg.evaluate(r"""() => [...document.querySelectorAll('.poly-card, li.ui-search-layout__item')].slice(0, 15).map(c => {
         const t = c.querySelector('.poly-component__title, .ui-search-item__title');
         const a = c.querySelector('a[href]');
         const cur = c.querySelector('.poly-price__current') || c.querySelector('.andes-money-amount');
