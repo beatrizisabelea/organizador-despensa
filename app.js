@@ -1292,7 +1292,8 @@ const pareceLista = (texto) => lerListaCompra(texto).some((x) => x.preco > 0 || 
 function parseNota() {
   const txt = fval("nTexto");
   const nfce = lerTextoNfce(txt);
-  const lista = nfce.length ? [] : lerListaCompra(txt).filter((x) => x.preco > 0 || x.validade);
+  const listaToda = nfce.length ? [] : lerListaCompra(txt);
+  const lista = listaToda.some((x) => x.preco > 0 || x.validade) ? listaToda : []; // sem preço/validade em algumas linhas também vale
   const base = nfce.length ? nfce : lista.length ? lista : txt.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 80).map((l) => {
     const p = l.split(/\s*[|;]\s*/);
     return { nome: clamp(p[0], 80), qtd: num(p[1], 1), preco: num(p[2], 0), validade: /^\d{4}-\d{2}-\d{2}$/.test(p[3] || "") ? p[3] : "" };
