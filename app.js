@@ -688,6 +688,44 @@ document.addEventListener("focusout", () => setTimeout(() => { if (state._pendin
 const pillHtml = (st) => `<span class="pill pill-${esc(st.code)}">${esc(st.label)}</span>`;
 
 // ---------------------------------------------------------------- ESTOQUE
+// ---------------------------------------------------------------- MOTIVAÇÃO (usar a despensa, fugir do delivery)
+const sorteia = (arr, semente) => arr[Math.abs(semente) % arr.length];
+function mensagemDoDia() {
+  const agora = new Date(), dia = agora.getDay(), hora = agora.getHours();
+  const fimDeSemana = dia === 6 || dia === 0 || (dia === 5 && hora >= 16);
+  const semente = Number(todayISO().replace(/-/g, "")) + hora;
+  const pronto = state.prontos.filter((p) => num(p.porcoes) > 0).sort((a, b) => String(a.validadeAte).localeCompare(String(b.validadeAte)))[0];
+  const receita = state.receitas.find((r) => !analisaReceita(r).length);
+  const vencendo = state.itens.map((i) => ({ i, l: loteMaisProximo(i) })).filter((x) => x.l && daysUntil(x.l.validade) >= 0 && daysUntil(x.l.validade) <= 10)
+    .sort((a, b) => a.l.validade.localeCompare(b.l.validade))[0];
+  const opcoes = [];
+  if (pronto) opcoes.push(fimDeSemana
+    ? `Bateu a vontade de pedir comida? Tem ${fmtNum(pronto.porcoes)} porção(ões) de ${pronto.nome} no freezer: em 10 minutos o jantar está pronto 🍱`
+    : `${pronto.nome} te esperando no freezer (${fmtNum(pronto.porcoes)} porção(ões)). Almoço resolvido! 🍱`);
+  if (receita) opcoes.push(`Vocês têm tudo para fazer ${receita.nome} hoje. Que tal? 👩‍🍳`);
+  if (vencendo) opcoes.push(`${vencendo.i.nome} vence em ${fmtDate(vencendo.l.validade)}. Bora usar primeiro? ⏳`);
+  const gerais = fimDeSemana
+    ? ["Fim de semana é ótimo para cozinhar juntos e encher o freezer para a semana 💚", "O delivery de hoje pode virar a reserva de amanhã. Que tal cozinhar com o que já tem? 🏠",
+       "Pipoca com tempero da despensa + filme em casa = sábado perfeito 🍿", "Uma panela de escondidinho hoje rende marmitas para a semana inteira 🥘"]
+    : ["Despensa cuidada é dinheiro que fica em casa 💚", "Cozinhar em casa hoje é um presente para o seu eu de amanhã ✨", "Que tal separar as marmitas da semana? Seu eu cansado do plantão agradece 🙌"];
+  return sorteia([...opcoes, ...opcoes, ...gerais], semente); // as sugestões da casa aparecem com mais frequência
+}
+function bannerMotivacao() {
+  const mes = todayISO().slice(0, 7);
+  const casa = (state.atividades || []).filter((a) => a.tipo === "casa" && String(a.em).slice(0, 7) === mes);
+  const economia = casa.reduce((s, a) => s + num(a.economia), 0);
+  return `<div class="card card-soft row-between" style="margin-bottom:14px">
+    <div style="flex:1;min-width:220px"><div class="strong">${esc(mensagemDoDia())}</div>
+      <div class="muted tiny">${casa.length ? `${casa.length} refeição(ões) em casa este mês · ~${esc(brl(economia))} que não foram para o delivery` : "Cada refeição em casa conta: toque no botão quando comerem em casa."}</div></div>
+    <button type="button" class="btn btn-primary btn-sm" data-act="comemos-em-casa">Hoje comemos em casa 🏠</button>
+  </div>`;
+}
+async function comemosEmCasa() {
+  const valor = num(state.pantry?.deliveryMedio, 60);
+  await S().logAtividade(P(), `Comeu em casa em vez de pedir delivery`, { tipo: "casa", economia: valor });
+  toast(sorteia(["Isso! 💚", "Mandou bem! 🏠", "Mais uma para a conta da casa ✨", "O bolso agradece 💸"], Date.now()) + ` ~${brl(valor)} economizados.`);
+}
+
 function renderEstoque() {
   const q = norm(state.busca);
   const lista = state.itens.filter((it) => {
@@ -755,7 +793,7 @@ function renderEstoque() {
     </div>`;
   };
 
-  return filtros + `
+  return bannerMotivacao() + filtros + `
     ${recorrentes.length ? `<div class="section-title"><h2>Recorrentes</h2><span class="muted small">Geladeira e itens que duram pouco</span></div>${agrupar(recorrentes, recCard)}` : ""}
     ${despensa.length ? `<div class="section-title"><h2>Despensa</h2><span class="muted small">Estoque com meta e validade (FIFO)</span></div>${agrupar(despensa, despCard)}` : ""}
     ${!lista.length ? `<div class="card empty">Nenhum item com esses filtros.</div>` : ""}
@@ -895,17 +933,14 @@ function saudeDespensa() {
   const ok = avaliados.filter((i) => ["ok", "promo"].includes(statusDe(i).code)).length;
   return Math.round((ok / avaliados.length) * 100);
 }
-function sequenciaDias() {
-  const dias = new Set((state.atividades || []).map((a) => String(a.em).slice(0, 10)));
+// semanas seguidas (segunda a domingo) com algum cuidado com a despensa; a semana atual conta se já tiver algo
+function sequenciaSemanas() {
+  const semanaDe = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x.getTime(); };
+  const semanas = new Set((state.atividades || []).map((a) => semanaDe(a.em)));
+  let atual = semanaDe(new Date());
+  if (!semanas.has(atual)) atual -= 7 * 864e5;
   let n = 0;
-  const d = new Date();
-  if (!dias.has(todayISO())) d.setDate(d.getDate() - 1); // hoje ainda pode entrar na conta
-  for (;;) {
-    const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-    if (!dias.has(iso)) break;
-    n++;
-    d.setDate(d.getDate() - 1);
-  }
+  while (semanas.has(atual)) { n++; atual -= 7 * 864e5; }
   return n;
 }
 function conquistas() {
@@ -914,7 +949,7 @@ function conquistas() {
   const vencidos = state.itens.reduce((s, i) => s + (i.lotes || []).filter((l) => l.validade && daysUntil(l.validade) < 0).length, 0);
   const desp = state.itens.filter((i) => tipoDe(i) === "despensa" && i.conferido);
   const reservaOk = desp.length >= 5 && desp.every((i) => num(i.estoque) >= metaDe(i));
-  const economia = at.reduce((s, a) => s + num(a.economia), 0);
+  const economia = at.filter((a) => a.tipo !== "casa").reduce((s, a) => s + num(a.economia), 0);
   return [
     ["🧺", "Despensa montada", "Cadastrou 20 itens", state.itens.length >= 20],
     ["🧾", "Compradora organizada", "Lançou 10 compras", compras >= 10],
@@ -924,7 +959,19 @@ function conquistas() {
     ["🛡️", "Reserva completa", "Todos os itens de despensa na meta", reservaOk],
     ["✨", "Nada vencido", "Nenhum lote vencido no estoque", state.itens.length > 0 && vencidos === 0],
     ["💸", "Caçadora de promoção", "Economizou R$ 50 abaixo do preço-alvo", economia >= 50],
-    ["🔥", "Uma semana no ritmo", "7 dias seguidos cuidando da despensa", sequenciaDias() >= 7]
+    ["🔥", "Um mês no ritmo", "4 semanas seguidas cuidando da despensa", sequenciaSemanas() >= 4],
+    ["🏠", "Fim de semana caseiro", "3 refeições em casa num mesmo fim de semana", (() => {
+      const fds = {};
+      for (const a of at.filter((x) => x.tipo === "casa")) {
+        const d = new Date(a.em);
+        if (d.getDay() !== 0 && d.getDay() !== 6) continue;
+        const sab = new Date(d); sab.setDate(d.getDate() - (d.getDay() === 0 ? 1 : 0));
+        const k = sab.toISOString().slice(0, 10);
+        fds[k] = (fds[k] || 0) + 1;
+      }
+      return Object.values(fds).some((n) => n >= 3);
+    })()],
+    ["🥇", "Adeus, delivery", "20 refeições em casa", at.filter((a) => a.tipo === "casa").length >= 20]
   ];
 }
 function renderPainel() {
@@ -936,7 +983,8 @@ function renderPainel() {
   const gasto = (arr) => compras(arr).reduce((s, a) => s + num(a.valor), 0);
   const g = gasto(doPer), gAnt = gasto(doAnt);
   const variacao = gAnt > 0 ? Math.round(((g - gAnt) / gAnt) * 100) : null;
-  const economia = doPer.reduce((s, a) => s + num(a.economia), 0);
+  const economia = doPer.filter((a) => a.tipo !== "casa").reduce((s, a) => s + num(a.economia), 0);
+  const semDelivery = doPer.filter((a) => a.tipo === "casa");
   const primeiro = at.length ? Math.min(...at.map((a) => a.t)) : agora;
   const diasDeDados = Math.max(1, Math.round((agora - primeiro) / 864e5));
 
@@ -980,7 +1028,7 @@ function renderPainel() {
     if (ult.precoBase > med * 1.1) subiram.push({ nome: ult.nome, de: med, para: ult.precoBase, base: ult.base });
   }
   const vencidos = state.itens.flatMap((i) => (i.lotes || []).filter((l) => l.validade && daysUntil(l.validade) < 0).map((l) => `${i.nome} (${fmtDate(l.validade)})`));
-  const saude = saudeDespensa(), seq = sequenciaDias(), cq = conquistas();
+  const saude = saudeDespensa(), seq = sequenciaSemanas(), cq = conquistas();
   const ganhas = cq.filter((c) => c[3]).length;
   const corSaude = saude >= 70 ? "var(--moss-600)" : saude >= 40 ? "var(--amber-600)" : "var(--terra-600)";
 
@@ -990,9 +1038,10 @@ function renderPainel() {
         <div class="row"><span class="qty" style="font-size:28px">${saude === null ? "—" : saude + "%"}</span><span class="muted small">dos itens abastecidos</span></div>
         ${saude !== null ? barra(saude, corSaude) : ""}</div>
       <div class="card stack-sm"><span class="muted small">Sequência</span>
-        <div class="row"><span class="qty" style="font-size:28px">${seq} ${seq >= 3 ? "🔥" : ""}</span><span class="muted small">dia(s) seguidos cuidando da despensa</span></div></div>
+        <div class="row"><span class="qty" style="font-size:28px">${seq} ${seq >= 3 ? "🔥" : ""}</span><span class="muted small">semana(s) seguidas cuidando da despensa</span></div></div>
       <div class="card stack-sm"><span class="muted small">Economia no período</span>
-        <div class="row"><span class="qty" style="font-size:28px">${esc(brl(economia))}</span><span class="muted small">abaixo do preço-alvo</span></div></div>
+        <div class="row"><span class="qty" style="font-size:28px">${esc(brl(economia))}</span><span class="muted small">abaixo do preço-alvo</span></div>
+        <div class="muted small">🏠 ${semDelivery.length} refeição(ões) em casa · ~${esc(brl(semDelivery.reduce((s, a) => s + num(a.economia), 0)))} sem delivery</div></div>
     </div>
 
     <div class="section-title"><h2>Análise</h2><div class="seg">${PERIODOS.map(([d, l]) => `<button type="button" class="seg-btn ${dias === d ? "active" : ""}" data-act="periodo" data-v="${d}">${l}</button>`).join("")}</div></div>
@@ -1688,6 +1737,7 @@ function openSettings() {
       <div><label class="label">Cidade / UF</label><input id="sCidade" maxlength="40" value="${esc(p.perfil?.cidade_uf)}" /></div>
       <div><label class="label">CEP (para o agente)</label><input id="sCep" maxlength="9" value="${esc(p.perfil?.cep)}" /></div>
     </div>
+    <div><label class="label">Quanto custa, em média, um delivery para vocês (R$)</label><input id="sDelivery" type="number" min="0" step="1" value="${esc(p.deliveryMedio ?? 60)}" /><p class="muted tiny">Usado para mostrar quanto vocês economizam comendo em casa.</p></div>
     <div><label class="label">Reserva padrão da casa</label><select id="sMeta">
       ${[[0, "Sem reserva (só repor o que acabar)"], [2, "2 semanas"], [4, "1 mês"], [8, "2 meses"], [12, "3 meses"], [26, "6 meses"]].map(([v, l]) => opt(v, l, num(p.metaPadraoSemanas, 12) === v)).join("")}
     </select><p class="muted tiny">Vale para todos os itens de despensa que usam o padrão da casa.</p></div>
@@ -1741,7 +1791,8 @@ async function saveSettings() {
     await S().updatePantry(P(), {
       nome: clamp(fval("sNome"), 40) || state.pantry.nome,
       perfil: { bairro: clamp(fval("sBairro"), 40), cidade_uf: clamp(fval("sCidade"), 40), cep: clamp(fval("sCep"), 9) },
-      metaPadraoSemanas: num(fval("sMeta"), 12)
+      metaPadraoSemanas: num(fval("sMeta"), 12),
+      deliveryMedio: Math.max(0, num(fval("sDelivery"), 60))
     });
     closeModal();
     toast("Ajustes salvos.");
@@ -2047,6 +2098,7 @@ document.addEventListener("click", async (ev) => {
     case "invite": return makeInvite();
     case "ativ-desfazer": return desfazerCompra(id);
     case "periodo": state.periodo = num(v, 30); return renderTab();
+    case "comemos-em-casa": return comemosEmCasa();
     case "usar-consumo": try { await S().update(P(), "itens", id, { consumoSemanal: num(v), ...carimbo() }); toast("Consumo atualizado."); } catch (e) { reportErr(e); } return;
     case "ativ-del":
       if (confirm("Apagar só esta linha do histórico? (o estoque não muda)")) { try { await S().remove(P(), "atividades", id); } catch (e) { reportErr(e); } }
