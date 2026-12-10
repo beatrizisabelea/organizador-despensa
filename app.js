@@ -1242,7 +1242,7 @@ async function saveFiz(form) {
 function openNotaModal() {
   openModal(`${modalHead("Lançar nota de compra")}
   <div class="stack">
-    <p class="muted small">Digite ou cole uma linha por produto: <code>nome | quantidade | preço de 1 unidade | validade (opcional)</code> — o R$/kg ou R$/L sai do tamanho de embalagem cadastrado no item. Ex.: <code>Atum sólido | 4 | 7,39 | 2027-08-15</code>.<br><strong>Nota de loja física:</strong> aponte a câmera do celular para o QR Code da nota, abra a página da Fazenda, selecione todo o texto, copie e cole aqui. O app reconhece os itens sozinho.</p>
+    <p class="muted small">Digite ou cole uma linha por produto: <code>nome | quantidade | preço de 1 unidade | validade (opcional)</code> — o R$/kg ou R$/L sai do tamanho de embalagem cadastrado no item. Ex.: <code>Atum sólido | 4 | 7,39 | 2027-08-15</code>.<br><strong>Lista de outra IA:</strong> uma linha por produto, como "Requeijão Catupiry 200g: 3 unidades | Validade: 03/03/2027 | Preço: R$ 6,89/un.".<br><strong>Nota de loja física:</strong> aponte a câmera do celular para o QR Code da nota, abra a página da Fazenda, selecione todo o texto, copie e cole aqui. O app reconhece os itens sozinho.</p>
     <div class="grid-2"><div><label class="label">Mercado</label><input id="nMercado" maxlength="40" placeholder="Ex.: Carrefour Brooklin" /></div><div><label class="label">Data</label><input id="nData" type="date" value="${esc(todayISO())}" /></div></div>
     <textarea id="nTexto" rows="5" maxlength="6000" placeholder="Leite UHT integral | 12 | 4,79"></textarea>
     <button type="button" class="btn btn-outline" data-act="nota-parse">Conferir linhas</button>
@@ -1263,16 +1263,41 @@ function lerTextoNfce(texto) {
   }
   return out;
 }
+// Tamanho da embalagem escrito no nome ("180g", "1L", "12x1L") -> { embQtd, embMedida }
+function tamanhoDoNome(nome) {
+  const m = String(nome || "").match(/(?:(\d+)\s*[x×]\s*)?(\d+(?:[.,]\d+)?)\s*(kg|g|gr|ml|l|lt|litros?)\b/i);
+  if (!m) return null;
+  const un = { gr: "g", lt: "L", l: "L", litro: "L", litros: "L" }[m[3].toLowerCase()] || m[3].toLowerCase();
+  return { embQtd: num(m[1], 1) * num(m[2]), embMedida: un === "l" ? "L" : un };
+}
+const brNumero = (v) => num(String(v ?? "").replace(/\.(?=\d{3}(\D|$))/g, ""));
+const dataBrParaIso = (d) => { const m = String(d || "").match(/(\d{2})\/(\d{2})\/(\d{4})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : ""; };
+
+// Lista ditada / organizada por outra IA, uma linha por produto. Ex.:
+// "Requeijão Light Catupiry 200g: 3 unidades | Validade: 03/03/2027 | Preço: R$ 6,89/un. (R$ 34,46/kg)"
+function lerListaCompra(texto) {
+  const out = [];
+  for (const bruta of String(texto || "").split(/\n+/)) {
+    const l = bruta.replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/^[\s•\-*\d.)]+(?=\D)/, "").trim();
+    const m = l.match(/^(.{2,120}?)\s*[:–-]\s*(\d+(?:[.,]\d+)?)\s*(?:x\s*)?(?:unidades?|unid\.?|un\.?|latas?|pacotes?|pcts?|caixas?|potes?|bandejas?|garrafas?|vidros?|sacos?|kg|g|l|litros?)?\b/i);
+    if (!m) continue;
+    const preco = l.match(/pre[çc]o[^R\d]*R?\$?\s*([\d.,]+)/i);
+    out.push({ nome: clamp(m[1], 80), qtd: brNumero(m[2]), preco: preco ? brNumero(preco[1]) : 0, validade: dataBrParaIso((l.match(/validade[^\d]*(\d{2}\/\d{2}\/\d{4})/i) || [])[1]) });
+    if (out.length >= 80) break;
+  }
+  return out;
+}
+const pareceLista = (texto) => lerListaCompra(texto).some((x) => x.preco > 0 || x.validade);
+
 function parseNota() {
-  const nfce = lerTextoNfce(fval("nTexto"));
-  const linhas = fval("nTexto").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 80);
-  const brutas = nfce.length ? nfce.map((x) => `${x.nome}|${x.qtd}|${x.preco}`) : linhas;
-  const rows = brutas.map((l) => {
+  const txt = fval("nTexto");
+  const nfce = lerTextoNfce(txt);
+  const lista = nfce.length ? [] : lerListaCompra(txt).filter((x) => x.preco > 0 || x.validade);
+  const base = nfce.length ? nfce : lista.length ? lista : txt.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 80).map((l) => {
     const p = l.split(/\s*[|;]\s*/);
-    const nome = clamp(p[0], 80);
-    const best = melhorItem(nome);
-    return { nome, qtd: num(p[1], 1), preco: num(p[2], 0), validade: /^\d{4}-\d{2}-\d{2}$/.test(p[3] || "") ? p[3] : "", itemId: best?.id || "" };
+    return { nome: clamp(p[0], 80), qtd: num(p[1], 1), preco: num(p[2], 0), validade: /^\d{4}-\d{2}-\d{2}$/.test(p[3] || "") ? p[3] : "" };
   });
+  const rows = base.map((r) => ({ ...r, validade: r.validade || "", itemId: melhorItem(r.nome)?.id || "" }));
   $("#notaPreview").innerHTML = rows.length ? `
     ${rows.map((r) => `<div class="card nota-row" style="padding:10px">
       <div class="small strong">${esc(r.nome)}</div>
@@ -1298,10 +1323,11 @@ async function saveNota() {
       const val = $(".n-val", row).value;
       const nome = $(".n-nome", row).value;
       if (!itemId) continue;
-      if (itemId === "__novo") itemId = await S().add(P(), "itens", novoItem({ nome, conferido: true }));
+      const tam = tamanhoDoNome(nome);
+      if (itemId === "__novo") itemId = await S().add(P(), "itens", novoItem({ nome, conferido: true, ...(tam || {}) }));
       if (qtd > 0) await ajustarEstoque(itemId, qtd, val || undefined);
       const itx = itemById(itemId) || { id: itemId, nome };
-      if (preco > 0) await S().add(P(), "historico_precos", registroPreco(itx, preco, { mercado, data, origem: "nota" }));
+      if (preco > 0) await S().add(P(), "historico_precos", registroPreco(itx, preco, { mercado, data, origem: "nota", ...(tam || {}) }));
       n++;
     }
     closeModal();
@@ -1589,7 +1615,14 @@ function startVoice() {
 }
 function stopVoice() { try { recog?.stop(); } catch {} recog = null; }
 function previewVoz() {
-  const { acoes, naoEntendi } = interpretarFala(fval("vozTexto"));
+  const texto = fval("vozTexto");
+  if (pareceLista(texto)) { // lista de compras com preço/validade: vai para o lançamento de nota
+    openNotaModal();
+    $("#nTexto").value = texto;
+    parseNota();
+    return toast("Reconheci uma lista de compras — confira e toque em Lançar no estoque.");
+  }
+  const { acoes, naoEntendi } = interpretarFala(texto);
   state._vozAcoes = acoes;
   $("#vozPreview").innerHTML = `
     ${acoes.length ? `<div class="card stack-sm"><div class="strong small">Entendi assim — desmarque o que estiver errado:</div>
