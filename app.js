@@ -687,8 +687,14 @@ function renderEstoque() {
 
   const recCard = (it) => {
     const st = statusDe(it);
+    const qtdLotes = (it.lotes || []).reduce((s, l) => s + num(l.qtd), 0);
+    const lote = loteMaisProximo(it);
+    const dl = lote ? daysUntil(lote.validade) : Infinity;
     return `<div class="card item-card">
       <div class="top"><div><div class="item-name">${esc(it.nome)}</div><div class="muted tiny">${esc(it.categoria)} · ${esc(it.armazenamento)}</div></div>${pillHtml(st)}</div>
+      ${qtdLotes > 0 ? `<div class="row-between small"><span><span class="strong">${fmtNum(qtdLotes)}</span> ${esc(it.unidade)}${lote?.marca ? " · " + esc(lote.marca) : ""}</span>
+        <span class="${dl <= 7 ? "danger-text" : "muted"}">${lote ? "Vence: " + esc(fmtDate(lote.validade)) : ""}</span>
+        <button type="button" class="btn btn-outline btn-sm" data-act="ajustar" data-id="${esc(it.id)}" data-v="-1">Usei 1</button></div>` : ""}
       <div class="state-btns">
         ${["tem", "acabando", "acabou"].map((s) => `<button type="button" class="state-btn ${it.estado === s ? "on-" + s : ""}" data-act="estado" data-id="${esc(it.id)}" data-v="${s}">${{ tem: "Tem", acabando: "Acabando", acabou: "Acabou" }[s]}</button>`).join("")}
       </div>
@@ -897,7 +903,17 @@ async function ajustarEstoque(id, delta, validadeISO, marca = "") {
   try {
     await S().transact(P(), "itens", id, (it) => {
       if (tipoDe(it) === "recorrente") {
-        if (delta > 0) Object.assign(it, { estado: "tem", naLista: false });
+        // recorrente também guarda lotes (quantidade, validade e marca), sem meta
+        const tinha = (it.lotes || []).reduce((s, l) => s + num(l.qtd), 0);
+        if (delta > 0) {
+          const val = validadeISO || (num(it.validadeDias) > 0 ? addDaysISO(num(it.validadeDias)) : "");
+          it.lotes = [...(it.lotes || []), { qtd: delta, validade: val, marca: clamp(marca, 40) }];
+          Object.assign(it, { estado: "tem", naLista: false });
+        } else if (tinha > 0) {
+          it.lotes = consumirLotes(it.lotes, Math.min(tinha, -delta));
+          if (!it.lotes.length) it.estado = "acabou";
+        }
+        it.estoque = round2((it.lotes || []).reduce((s, l) => s + num(l.qtd), 0));
         return { ...it, ...carimbo() };
       }
       const atual = num(it.estoque);
@@ -920,7 +936,7 @@ async function ajustarEstoque(id, delta, validadeISO, marca = "") {
 async function marcarAcabou(id) {
   try {
     await S().transact(P(), "itens", id, (it) => {
-      if (tipoDe(it) === "recorrente") return { ...it, estado: "acabou", ...carimbo() };
+      if (tipoDe(it) === "recorrente") return { ...it, estado: "acabou", lotes: [], estoque: 0, ...carimbo() };
       return { ...it, estoque: 0, lotes: [], conferido: true, ...carimbo() };
     });
   } catch (e) { reportErr(e); }
@@ -1020,7 +1036,7 @@ function openItemModal(id) {
     </fieldset>
     <div><label class="label">Critério / preferência (o agente segue isso)</label><textarea id="fCrit" rows="2" maxlength="300">${esc(it.criterio)}</textarea></div>
     <div><label class="label">Dica de conservação</label><textarea id="fDica" rows="2" maxlength="300">${esc(it.dica)}</textarea></div>
-    <fieldset><legend>Estoque e lotes (despensa)</legend>
+    <fieldset><legend>Estoque e lotes (validade e marca)</legend>
       <div id="lotesBox" class="stack-sm">${lotes.map((l) => loteRow(l.qtd, l.validade, l.marca)).join("")}</div>
       <div class="row-between" style="margin-top:8px"><button type="button" class="link small" data-act="lote-add">+ Adicionar lote</button><span class="muted tiny">O estoque é a soma dos lotes.</span></div>
     </fieldset>
