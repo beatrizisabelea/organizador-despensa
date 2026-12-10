@@ -36,3 +36,8 @@ O Windows passa a chamar o script a cada hora. Ele só busca nos dias e no horá
 As lojas ficam no `config.json`.
 - **Lojas que usam a plataforma VTEX:** entram com `"tipo": "vtex"` e o endereço do site. O Carrefour já vem configurado. Para testar outra, adicione uma linha e veja no `monitor.log` se ela respondeu. Se aparecer "Não consegui ler", desligue a loja com `"ativa": false`.
 - **Amazon, Petz e Petlove:** ainda não entram. Elas bloqueiam esse tipo de consulta, e para a Amazon o caminho é a API de afiliados.
+
+## Sites que bloqueiam
+Os tipos `vtex-navegador` e `mercadolivre-navegador` usam o **Edge do próprio Windows**, sem janela, para abrir as lojas como uma pessoa normal. Não precisa baixar outro navegador.
+- Se ainda aparecer erro de bloqueio, mude `"navegador_visivel"` para `true`. O Edge abre uma janela durante a busca, e alguns sites só aceitam assim.
+- Se algum dia a busca no Mercado Livre vier vazia, é porque o site mudou o layout da página e o script precisa de ajuste.

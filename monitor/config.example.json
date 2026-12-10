@@ -5,9 +5,11 @@
   "agente_email": "seuemail+agente@gmail.com",
   "agente_senha": "SENHA_DA_CONTA_DO_AGENTE",
   "fcm_conta_servico": "conta-servico-fcm.json",
+  "navegador": "msedge",
+  "navegador_visivel": false,
   "app_url": "https://beatrizisabelea.github.io/organizador-despensa/",
   "lojas": [
-    { "nome": "Mercado", "tipo": "vtex", "url": "https://mercado.carrefour.com.br", "ativa": true, "obs": "Carrefour" },
-    { "nome": "Mercado Livre", "tipo": "mercadolivre", "ativa": true }
+    { "nome": "Mercado", "tipo": "vtex-navegador", "url": "https://mercado.carrefour.com.br", "ativa": true, "obs": "Carrefour" },
+    { "nome": "Mercado Livre", "tipo": "mercadolivre-navegador", "ativa": true }
   ]
 }

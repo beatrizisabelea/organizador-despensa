@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import requests
+from urllib.parse import quote
 
 AQUI = Path(__file__).resolve().parent
 CFG = json.loads((AQUI / "config.json").read_text(encoding="utf-8"))
@@ -156,7 +157,10 @@ def busca_vtex(loja, termo):
     r = requests.get(f"{loja['url'].rstrip('/')}/api/catalog_system/pub/products/search",
                      params={"ft": termo, "_from": 0, "_to": 14}, headers=UA, timeout=20)
     r.raise_for_status()
-    for p in r.json():
+    yield from ler_vtex(r.json())
+
+def ler_vtex(dados):
+    for p in dados:
         for item in p.get("items", [])[:1]:
             for s in item.get("sellers", [])[:1]:
                 o = s.get("commertialOffer", {})
@@ -169,7 +173,55 @@ def busca_mercadolivre(loja, termo):
     for p in r.json().get("results", []):
         yield {"nome": p.get("title", ""), "marca": "", "preco": float(p.get("price") or 0), "link": p.get("permalink", "")}
 
-BUSCAS = {"vtex": busca_vtex, "mercadolivre": busca_mercadolivre}
+# ---- lojas pelo navegador Edge do Windows (para sites que bloqueiam acesso automático)
+_pw = _ctx = None
+_paginas = {}
+
+def pagina(origem):
+    global _pw, _ctx
+    if _ctx is None:
+        from playwright.sync_api import sync_playwright
+        _pw = sync_playwright().start()
+        nav = _pw.chromium.launch(channel=CFG.get("navegador", "msedge"), headless=not CFG.get("navegador_visivel", False))
+        _ctx = nav.new_context(locale="pt-BR", viewport={"width": 1280, "height": 900})
+    if origem not in _paginas:
+        pg = _ctx.new_page()
+        pg.goto(origem, wait_until="domcontentloaded", timeout=45000)
+        pg.wait_for_timeout(3000)
+        _paginas[origem] = pg
+    return _paginas[origem]
+
+def busca_vtex_navegador(loja, termo):
+    base = loja["url"].rstrip("/")
+    pg = pagina(base)
+    url = f"{base}/api/catalog_system/pub/products/search?ft={quote(termo)}&_from=0&_to=14"
+    dados = pg.evaluate("""async (u) => { const r = await fetch(u, { headers: { Accept: 'application/json' } });
+                           if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }""", url)
+    yield from ler_vtex(dados)
+
+def busca_mercadolivre_navegador(loja, termo):
+    pg = pagina("https://www.mercadolivre.com.br")
+    pg.goto("https://lista.mercadolivre.com.br/" + quote(termo.replace(" ", "-")), wait_until="domcontentloaded", timeout=45000)
+    pg.wait_for_timeout(2000)
+    itens = pg.evaluate(r"""() => [...document.querySelectorAll('.poly-card, li.ui-search-layout__item')].slice(0, 15).map(c => {
+        const t = c.querySelector('.poly-component__title, .ui-search-item__title');
+        const a = c.querySelector('a[href]');
+        const cur = c.querySelector('.poly-price__current') || c.querySelector('.andes-money-amount');
+        const f = (cur?.querySelector('.andes-money-amount__fraction')?.textContent || '').replace(/\./g, '');
+        const ct = cur?.querySelector('.andes-money-amount__cents')?.textContent || '0';
+        return { nome: (t?.textContent || '').trim(), link: a?.href || '', preco: parseFloat(f + '.' + ct) || 0 };
+    })""")
+    for i in itens:
+        if i["nome"] and i["preco"] > 0:
+            yield {"nome": i["nome"], "marca": "", "preco": float(i["preco"]), "link": i["link"]}
+
+def fechar_navegador():
+    if _pw:
+        try: _pw.stop()
+        except Exception: pass
+
+BUSCAS = {"vtex": busca_vtex, "mercadolivre": busca_mercadolivre,
+          "vtex-navegador": busca_vtex_navegador, "mercadolivre-navegador": busca_mercadolivre_navegador}
 
 def termo_de(it):
     return " ".join(x for x in [re.sub(r"\(.*?\)", "", it["nome"]).strip(), it.get("marcaFixa") or ""] if x)
@@ -272,3 +324,5 @@ if __name__ == "__main__":
         main()
     except Exception as e:
         log(f"ERRO: {e}"); raise
+    finally:
+        fechar_navegador()
