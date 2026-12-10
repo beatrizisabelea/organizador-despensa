@@ -591,7 +591,7 @@ async function openPantry(pid) {
     s.watchCol(pid, "prontos", (a) => { state.prontos = a; renderHeader(); renderTab(); }),
     s.watchCol(pid, "receitas", (a) => { state.receitas = a.sort((x, y) => x.nome.localeCompare(y.nome)); renderTab(); }),
     s.watchCol(pid, "guia_rotulos", (a) => { state.rotulos = a; renderTab(); }),
-    s.watchCol(pid, "atividades", (a) => { state.atividades = a; mostrarNovidades(pid, a); renderTab(); }, { orderBy: "em", dir: "desc", limit: 300 }),
+    s.watchCol(pid, "atividades", (a) => { state.atividades = a; mostrarNovidades(pid, a); renderTab(); }, { orderBy: "em", dir: "desc", limit: 2000 }),
     s.watchCol(pid, "historico_precos", (a) => { state.historico = a; renderTab(); }, { orderBy: "data", dir: "desc", limit: 300 }),
     s.watchDoc(pid, "dashboard_diario", "hoje", (d) => {
       state.dashboard = d;
@@ -680,7 +680,7 @@ function renderTab() {
     return;
   }
   state._pendingRender = false;
-  const fn = { estoque: renderEstoque, compras: renderCompras, prontos: renderProntos, receitas: renderReceitas, historico: renderHistorico, guia: renderGuia }[state.tab];
+  const fn = { estoque: renderEstoque, compras: renderCompras, prontos: renderProntos, receitas: renderReceitas, historico: renderHistorico, painel: renderPainel, guia: renderGuia }[state.tab];
   $("#tabContent").innerHTML = fn ? fn() : "";
 }
 document.addEventListener("focusout", () => setTimeout(() => { if (state._pendingRender) renderTab(); }, 0));
@@ -886,6 +886,140 @@ function renderReceitas() {
     ${state.receitas.length ? `<div class="cards">${cards}</div>` : `<div class="card empty">Cadastre as receitas que vocês fazem (escondidinho, lasanha, onigiri…) ligando aos itens da despensa.</div>`}`;
 }
 
+// ---------------------------------------------------------------- PAINEL (análise sem IA + conquistas)
+const PERIODOS = [[30, "Mês"], [90, "Trimestre"], [180, "Semestre"], [365, "Ano"]];
+const barra = (pct, cor = "var(--pine-600)") => `<div class="meter" style="height:8px"><div style="width:${Math.max(2, Math.min(100, pct))}%;background:${cor}"></div></div>`;
+function saudeDespensa() {
+  const avaliados = state.itens.filter((i) => statusDe(i).code !== "conferir");
+  if (!avaliados.length) return null;
+  const ok = avaliados.filter((i) => ["ok", "promo"].includes(statusDe(i).code)).length;
+  return Math.round((ok / avaliados.length) * 100);
+}
+function sequenciaDias() {
+  const dias = new Set((state.atividades || []).map((a) => String(a.em).slice(0, 10)));
+  let n = 0;
+  const d = new Date();
+  if (!dias.has(todayISO())) d.setDate(d.getDate() - 1); // hoje ainda pode entrar na conta
+  for (;;) {
+    const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    if (!dias.has(iso)) break;
+    n++;
+    d.setDate(d.getDate() - 1);
+  }
+  return n;
+}
+function conquistas() {
+  const at = state.atividades || [];
+  const compras = at.filter((a) => a.tipo === "compra").length;
+  const vencidos = state.itens.reduce((s, i) => s + (i.lotes || []).filter((l) => l.validade && daysUntil(l.validade) < 0).length, 0);
+  const desp = state.itens.filter((i) => tipoDe(i) === "despensa" && i.conferido);
+  const reservaOk = desp.length >= 5 && desp.every((i) => num(i.estoque) >= metaDe(i));
+  const economia = at.reduce((s, a) => s + num(a.economia), 0);
+  return [
+    ["🧺", "Despensa montada", "Cadastrou 20 itens", state.itens.length >= 20],
+    ["🧾", "Compradora organizada", "Lançou 10 compras", compras >= 10],
+    ["📒", "Contadora oficial", "Lançou 50 compras", compras >= 50],
+    ["🍱", "Chef das marmitas", "Tem 10 porções prontas no freezer", state.prontos.reduce((s, p) => s + num(p.porcoes), 0) >= 10],
+    ["👩‍🍳", "Mão na massa", "Fez 5 receitas", at.filter((a) => /^Fez a receita/.test(a.texto || "")).length >= 5],
+    ["🛡️", "Reserva completa", "Todos os itens de despensa na meta", reservaOk],
+    ["✨", "Nada vencido", "Nenhum lote vencido no estoque", state.itens.length > 0 && vencidos === 0],
+    ["💸", "Caçadora de promoção", "Economizou R$ 50 abaixo do preço-alvo", economia >= 50],
+    ["🔥", "Uma semana no ritmo", "7 dias seguidos cuidando da despensa", sequenciaDias() >= 7]
+  ];
+}
+function renderPainel() {
+  const dias = state.periodo || 30;
+  const agora = Date.now(), ini = agora - dias * 864e5, iniAnt = ini - dias * 864e5;
+  const at = (state.atividades || []).map((a) => ({ ...a, t: Date.parse(a.em) }));
+  const doPer = at.filter((a) => a.t >= ini), doAnt = at.filter((a) => a.t >= iniAnt && a.t < ini);
+  const compras = (arr) => arr.filter((a) => a.tipo === "compra");
+  const gasto = (arr) => compras(arr).reduce((s, a) => s + num(a.valor), 0);
+  const g = gasto(doPer), gAnt = gasto(doAnt);
+  const variacao = gAnt > 0 ? Math.round(((g - gAnt) / gAnt) * 100) : null;
+  const economia = doPer.reduce((s, a) => s + num(a.economia), 0);
+  const primeiro = at.length ? Math.min(...at.map((a) => a.t)) : agora;
+  const diasDeDados = Math.max(1, Math.round((agora - primeiro) / 864e5));
+
+  const porCat = {}, porItem = {};
+  for (const a of compras(doPer)) {
+    const it = itemById(a.itemId);
+    const cat = it?.categoria || "Outros", nome = it?.nome || "Item removido";
+    porCat[cat] = (porCat[cat] || 0) + num(a.valor);
+    const x = (porItem[nome] ||= { valor: 0, qtd: 0, un: it?.unidade || "" });
+    x.valor += num(a.valor);
+    x.qtd += num(a.qtd);
+  }
+  const cats = Object.entries(porCat).sort((a, b) => b[1] - a[1]);
+  const maxCat = cats[0]?.[1] || 1;
+  const topValor = Object.entries(porItem).sort((a, b) => b[1].valor - a[1].valor).slice(0, 5);
+  const topQtd = Object.entries(porItem).sort((a, b) => b[1].qtd - a[1].qtd).slice(0, 5);
+
+  // vai acabar em breve, pelo consumo por semana cadastrado no item
+  const acabando = state.itens
+    .filter((i) => tipoDe(i) === "despensa" && i.conferido && num(i.consumoSemanal) > 0 && num(i.estoque) > 0)
+    .map((i) => ({ i, d: Math.round((num(i.estoque) / num(i.consumoSemanal)) * 7) }))
+    .filter((x) => x.d <= 14).sort((a, b) => a.d - b.d).slice(0, 8);
+  // consumo real x cadastrado (com 8 semanas de compras)
+  const sugestoes = [];
+  if (diasDeDados >= 56) {
+    const janela = agora - 56 * 864e5;
+    for (const it of state.itens) {
+      const q = compras(at).filter((a) => a.itemId === it.id && a.t >= janela).reduce((s, a) => s + num(a.qtd), 0);
+      const real = round2(q / 8), conf = num(it.consumoSemanal);
+      if (real > 0 && (conf === 0 || Math.abs(real - conf) / conf > 0.3)) sugestoes.push({ it, real, conf });
+    }
+  }
+  // preços que subiram: último registro mais de 10% acima da mediana dos anteriores
+  const subiram = [], porItemPreco = {};
+  for (const h of [...state.historico].reverse()) if (h.precoBase) (porItemPreco[h.itemId] ||= []).push(h);
+  for (const arr of Object.values(porItemPreco)) {
+    if (arr.length < 3) continue;
+    const ult = arr[arr.length - 1];
+    const ant = arr.slice(0, -1).map((h) => h.precoBase).sort((a, b) => a - b);
+    const med = ant[Math.floor(ant.length / 2)];
+    if (ult.precoBase > med * 1.1) subiram.push({ nome: ult.nome, de: med, para: ult.precoBase, base: ult.base });
+  }
+  const vencidos = state.itens.flatMap((i) => (i.lotes || []).filter((l) => l.validade && daysUntil(l.validade) < 0).map((l) => `${i.nome} (${fmtDate(l.validade)})`));
+  const saude = saudeDespensa(), seq = sequenciaDias(), cq = conquistas();
+  const ganhas = cq.filter((c) => c[3]).length;
+  const corSaude = saude >= 70 ? "var(--moss-600)" : saude >= 40 ? "var(--amber-600)" : "var(--terra-600)";
+
+  return `
+    <div class="cards">
+      <div class="card stack-sm"><span class="muted small">Saúde da despensa</span>
+        <div class="row"><span class="qty" style="font-size:28px">${saude === null ? "—" : saude + "%"}</span><span class="muted small">dos itens abastecidos</span></div>
+        ${saude !== null ? barra(saude, corSaude) : ""}</div>
+      <div class="card stack-sm"><span class="muted small">Sequência</span>
+        <div class="row"><span class="qty" style="font-size:28px">${seq} ${seq >= 3 ? "🔥" : ""}</span><span class="muted small">dia(s) seguidos cuidando da despensa</span></div></div>
+      <div class="card stack-sm"><span class="muted small">Economia no período</span>
+        <div class="row"><span class="qty" style="font-size:28px">${esc(brl(economia))}</span><span class="muted small">abaixo do preço-alvo</span></div></div>
+    </div>
+
+    <div class="section-title"><h2>Análise</h2><div class="seg">${PERIODOS.map(([d, l]) => `<button type="button" class="seg-btn ${dias === d ? "active" : ""}" data-act="periodo" data-v="${d}">${l}</button>`).join("")}</div></div>
+    ${diasDeDados < dias ? `<div class="note" style="margin-bottom:12px">Ainda há só ${diasDeDados} dia(s) de registros: a análise fica mais certeira com o tempo. O inventário não entra nos gastos.</div>` : ""}
+    <div class="cards">
+      <div class="card"><h3>Gasto</h3><div class="qty" style="font-size:24px">${esc(brl(g))}</div>
+        <div class="muted small">${variacao === null ? "Sem período anterior para comparar" : `${variacao > 0 ? "▲" : variacao < 0 ? "▼" : "="} ${Math.abs(variacao)}% vs período anterior (${esc(brl(gAnt))})`}</div>
+        <div class="muted tiny">${compras(doPer).length} compra(s) · média por mês ${esc(brl(g / (dias / 30)))}</div></div>
+      <div class="card"><h3>Por categoria</h3>${cats.length ? cats.map(([c, v]) => `<div class="small" style="margin-top:6px"><div class="row-between"><span>${esc(c)}</span><span>${esc(brl(v))}</span></div>${barra((v / maxCat) * 100)}</div>`).join("") : `<p class="muted small">Sem compras com preço no período.</p>`}</div>
+      <div class="card"><h3>Onde vai o dinheiro</h3>${topValor.length ? topValor.map(([n, x]) => `<div class="list-row small"><span>${esc(n)}</span><span>${esc(brl(x.valor))}</span></div>`).join("") : `<p class="muted small">—</p>`}</div>
+      <div class="card"><h3>Mais comprados</h3>${topQtd.length ? topQtd.map(([n, x]) => `<div class="list-row small"><span>${esc(n)}</span><span>${fmtNum(x.qtd)} ${esc(x.un)}</span></div>`).join("") : `<p class="muted small">—</p>`}</div>
+    </div>
+
+    <div class="section-title"><h2>Atenção</h2></div>
+    <div class="cards">
+      <div class="card"><h3>Acaba nas próximas 2 semanas</h3>${acabando.length ? acabando.map((x) => `<div class="list-row small"><span>${esc(x.i.nome)}</span><span class="${x.d <= 5 ? "danger-text" : "muted"}">~${x.d} dia(s)</span></div>`).join("") : `<p class="muted small">Nada, pelo consumo cadastrado. 👌</p>`}</div>
+      <div class="card"><h3>Vencidos no estoque</h3>${vencidos.length ? vencidos.slice(0, 10).map((v) => `<div class="small danger-text">${esc(v)}</div>`).join("") : `<p class="muted small">Nenhum. ✨</p>`}</div>
+      <div class="card"><h3>Preços que subiram</h3>${subiram.length ? subiram.slice(0, 6).map((x) => `<div class="list-row small"><span>${esc(x.nome)}</span><span>${esc(fmtBase(x.de, x.base))} → <span class="danger-text">${esc(fmtBase(x.para, x.base))}</span></span></div>`).join("") : `<p class="muted small">Nada fora do normal.</p>`}</div>
+      <div class="card"><h3>Ajustar consumo?</h3>${diasDeDados < 56 ? `<p class="muted small">Com 8 semanas de compras, o app compara o consumo real com o cadastrado e sugere ajustes.</p>`
+        : sugestoes.length ? sugestoes.slice(0, 6).map((x) => `<div class="list-row small"><span>${esc(x.it.nome)}: real ~${fmtNum(x.real)}/sem (cadastrado ${fmtNum(x.conf)})</span><button type="button" class="btn btn-outline btn-sm" data-act="usar-consumo" data-id="${esc(x.it.id)}" data-v="${x.real}">Usar ${fmtNum(x.real)}</button></div>`).join("")
+        : `<p class="muted small">O consumo cadastrado bate com o real. 👏</p>`}</div>
+    </div>
+
+    <div class="section-title"><h2>Conquistas</h2><span class="muted small">${ganhas} de ${cq.length}</span></div>
+    <div class="cards">${cq.map(([ic, t, d, ok]) => `<div class="card" style="${ok ? "" : "opacity:.45"}"><div class="row"><span style="font-size:26px">${ic}</span><div><div class="strong">${esc(t)}</div><div class="muted tiny">${esc(d)}</div></div></div>${ok ? '<span class="pill pill-ok" style="margin-top:6px">Conquistada</span>' : ""}</div>`).join("")}</div>`;
+}
+
 // ---------------------------------------------------------------- HISTÓRICO
 function renderHistorico() {
   const q = norm(state.busca);
@@ -896,7 +1030,7 @@ function renderHistorico() {
     <div class="filters"><input type="search" data-input="busca" placeholder="Buscar (ex.: requeijão) para ver se já lançou…" value="${esc(state.busca)}" /></div>
     ${Object.entries(porDia).map(([dia, arr]) => `<div class="cat-head">${esc(fmtDate(dia))}</div><div class="card">
       ${arr.map((a) => `<div class="list-row"><div><div>${esc(a.texto)}</div><div class="muted tiny">${esc(a.por || "")} · ${esc(fmtDateTime(a.em))}</div></div>
-        <div class="row">${a.tipo === "compra" && a.itemId ? `<button type="button" class="btn btn-outline btn-sm" data-act="ativ-desfazer" data-id="${esc(a.id)}">Desfazer</button>` : ""}
+        <div class="row">${(a.tipo === "compra" || a.tipo === "inventario") && a.itemId ? `<button type="button" class="btn btn-outline btn-sm" data-act="ativ-desfazer" data-id="${esc(a.id)}">Desfazer</button>` : ""}
         <button type="button" class="btn btn-ghost btn-sm" data-act="ativ-del" data-id="${esc(a.id)}" aria-label="Excluir registro">×</button></div></div>`).join("")}
     </div>`).join("") || `<div class="card empty">Nada registrado ainda.</div>`}
     <p class="muted tiny">"Desfazer" tira do estoque o lote daquela compra (e o preço registrado junto). O × só apaga a linha do histórico.</p>`;
@@ -1347,6 +1481,7 @@ function openNotaModal() {
   <div class="stack">
     <p class="muted small">Digite ou cole uma linha por produto: <code>nome | quantidade | preço de 1 unidade | validade (opcional)</code> — o R$/kg ou R$/L sai do tamanho de embalagem cadastrado no item. Ex.: <code>Atum sólido | 4 | 7,39 | 2027-08-15</code>.<br><strong>Lista de outra IA:</strong> uma linha por produto, como "Requeijão Catupiry 200g: 3 unidades | Validade: 03/03/2027 | Preço: R$ 6,89/un.".<br><strong>Nota de loja física:</strong> aponte a câmera do celular para o QR Code da nota, abra a página da Fazenda, selecione todo o texto, copie e cole aqui. O app reconhece os itens sozinho.</p>
     <div class="grid-2"><div><label class="label">Mercado</label><input id="nMercado" maxlength="40" placeholder="Ex.: Carrefour Brooklin" /></div><div><label class="label">Data</label><input id="nData" type="date" value="${esc(todayISO())}" /></div></div>
+    <label class="check"><input type="checkbox" id="nInventario" /> <span>É inventário (o que já tinha em casa): não conta como gasto nem consumo no Painel</span></label>
     <textarea id="nTexto" rows="5" maxlength="20000" placeholder="Leite UHT integral | 12 | 4,79"></textarea>
     <button type="button" class="btn btn-outline" data-act="nota-parse">Conferir linhas</button>
     <div id="notaPreview" class="stack-sm"></div>
@@ -1479,9 +1614,15 @@ async function saveNota() {
       }
       const loteId = qtd > 0 ? await ajustarEstoque(itemId, qtd, val || undefined, marca, tam ? `${fmtNum(tam.embQtd)} ${tam.embMedida}` : "", { semRegistro: true }) : null;
       const itx = itemById(itemId) || { id: itemId, nome };
-      const precoId = preco > 0 ? await S().add(P(), "historico_precos", registroPreco(itx, preco, { mercado, data, origem: "nota", marca, ...(tam || {}) })) : null;
-      registrar(`Comprou ${fmtNum(qtd)} ${itx.nome || nome}${marca ? " (" + marca + ")" : ""}${preco > 0 ? " · " + brl(preco) : ""}${val ? " · val. " + fmtDate(val) : ""}`,
-        { tipo: "compra", itemId, qtd, loteId: loteId || null, precoId: precoId || null });
+      const reg = preco > 0 ? registroPreco(itx, preco, { mercado, data, origem: "nota", marca, ...(tam || {}) }) : null;
+      const precoId = reg ? await S().add(P(), "historico_precos", reg) : null;
+      const inventario = $("#nInventario")?.checked;
+      // economia = quanto ficou abaixo do preço-alvo (R$/kg, R$/L ou R$/unid) nessa compra
+      const alvo = num(itx.precoAlvo, 0);
+      const qtdBase = reg ? num(reg.embQtd, 1) * (FATOR[reg.embMedida] ?? 1) * qtd : 0;
+      const economia = reg && alvo > 0 && reg.precoBase && reg.precoBase < alvo ? round2((alvo - reg.precoBase) * qtdBase) : 0;
+      registrar(`${inventario ? "Inventário" : "Comprou"} ${fmtNum(qtd)} ${itx.nome || nome}${marca ? " (" + marca + ")" : ""}${preco > 0 ? " · " + brl(preco) : ""}${val ? " · val. " + fmtDate(val) : ""}`,
+        { tipo: inventario ? "inventario" : "compra", itemId, qtd, loteId: loteId || null, precoId: precoId || null, valor: round2(preco * qtd), economia });
       n++;
     }
     closeModal();
@@ -1905,6 +2046,8 @@ document.addEventListener("click", async (ev) => {
     case "settings": return openSettings();
     case "invite": return makeInvite();
     case "ativ-desfazer": return desfazerCompra(id);
+    case "periodo": state.periodo = num(v, 30); return renderTab();
+    case "usar-consumo": try { await S().update(P(), "itens", id, { consumoSemanal: num(v), ...carimbo() }); toast("Consumo atualizado."); } catch (e) { reportErr(e); } return;
     case "ativ-del":
       if (confirm("Apagar só esta linha do histórico? (o estoque não muda)")) { try { await S().remove(P(), "atividades", id); } catch (e) { reportErr(e); } }
       return;
