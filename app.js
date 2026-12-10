@@ -1,7 +1,7 @@
 // Organizador de Despensa — app.js
 // Sem IA: voz pelo reconhecimento do próprio navegador e comandos interpretados por regras.
 // Segurança: todo texto que vem do banco (de outros membros ou do agente) passa por esc()/safeUrl().
-import { CATALOGO, CATEGORIAS, EMB } from "./catalogo.js";
+import { CATALOGO, CATEGORIAS, EMB, RECEITAS_BASE } from "./catalogo.js";
 
 // A apiKey do Firebase não é segredo: quem protege os dados são as regras do Firestore (firestore.rules).
 const firebaseConfig = {
@@ -919,7 +919,7 @@ function renderReceitas() {
       <button type="button" class="link small" data-act="receita-edit" data-id="${esc(r.id)}">Editar</button>
     </div>
   </div>`).join("");
-  return `<div class="section-title"><h2>Receitas da casa</h2><button type="button" class="btn btn-primary" data-act="receita-new">+ Receita</button></div>
+  return `<div class="section-title"><h2>Receitas da casa</h2><div class="row"><button type="button" class="btn btn-outline" data-act="receitas-base">+ Receitas prontas</button><button type="button" class="btn btn-primary" data-act="receita-new">+ Receita</button></div></div>
     <p class="muted small">Ao marcar "Fiz", os ingredientes saem da despensa e, se a receita rende porções, elas entram em Prontos.</p>
     ${state.receitas.length ? `<div class="cards">${cards}</div>` : `<div class="card empty">Cadastre as receitas que vocês fazem (escondidinho, lasanha, onigiri…) ligando aos itens da despensa.</div>`}`;
 }
@@ -1485,6 +1485,48 @@ async function saveReceita(form) {
     else await S().add(P(), "receitas", { ...data, criadoEm: nowISO() });
     closeModal();
     toast("Receita salva.");
+  } catch (e) { reportErr(e); }
+}
+function openReceitasBase() {
+  const ja = new Set(state.receitas.map((r) => r.receitaBaseId).filter(Boolean));
+  const grupos = {};
+  for (const r of RECEITAS_BASE) (grupos[r.grupo] ||= []).push(r);
+  openModal(`${modalHead("Receitas prontas")}
+    <p class="muted small">Escolha as que vocês fazem. Os ingredientes que ainda não estão na despensa entram como itens novos (em "Conferir estoque"). Depois dá para editar quantidades e modo de preparo.</p>
+    <form id="receitasBaseForm" class="stack">
+      ${Object.entries(grupos).map(([g, arr]) => `<fieldset><legend>${esc(g)}</legend>${arr.map((r) => `<label class="check"><input type="checkbox" value="${esc(r.id)}" ${ja.has(r.id) ? "disabled checked" : ""} />
+        <span>${esc(r.nome)} <span class="muted tiny">${r.rendimento ? `· rende ${r.rendimento} porç. de ${esc(r.pesoPorcao)}` : "· para comer na hora"}${ja.has(r.id) ? " · já adicionada" : ""}</span></span></label>`).join("")}</fieldset>`).join("")}
+      <div class="modal-foot"><span></span><button type="submit" class="btn btn-primary">Adicionar selecionadas</button></div>
+    </form>`);
+}
+async function saveReceitasBase(form) {
+  const ids = $$("input[type=checkbox]:checked:not(:disabled)", form).map((c) => c.value);
+  try {
+    for (const rid of ids) {
+      const rb = RECEITAS_BASE.find((x) => x.id === rid);
+      if (!rb) continue;
+      const ingredientes = [];
+      for (const [catId, qtd] of rb.ingredientes) {
+        const c = CATALOGO.find((x) => x.id === catId);
+        // usa o item da casa: pelo catálogo ou por nome (ex.: "Queijo Mussarela Fatiado" serve para "Mussarela fatiada")
+        const opcional = new Set(["cremoso", "congelado", "congelada", "seco", "branco", "lata", "po", "fresco", "pronto", "pronta"]);
+        const pref = (w) => w.slice(0, 5);
+        const tc = c ? tokens(c.nome.replace(/\(.*?\)/g, "")).filter((t) => !opcional.has(t)) : [];
+        let it = state.itens.find((i) => i.catalogoId === catId)
+          || (tc.length ? state.itens.find((i) => { const ti = tokens(i.nome).map(pref); return tc.every((t) => ti.includes(pref(t))); }) : null);
+        if (!it && c) {
+          const novoId = await S().add(P(), "itens", novoItem({ ...c, catalogoId: c.id, dica: c.dica, locais: ["Mercado"] }));
+          it = { id: novoId, nome: c.nome };
+          state.itens.push({ ...novoItem({ ...c, catalogoId: c.id }), id: novoId }); // evita duplicar na mesma importação
+        }
+        if (it) ingredientes.push({ itemId: it.id, nome: it.nome, qtd });
+      }
+      await S().add(P(), "receitas", { nome: rb.nome, rendimento: rb.rendimento, pesoPorcao: rb.pesoPorcao, validadeDias: rb.validadeDias,
+        ingredientes, preparo: rb.preparo, receitaBaseId: rb.id, criadoEm: nowISO(), ...carimbo() });
+    }
+    state._modalSujo = false;
+    closeModal();
+    toast(`${ids.length} receita(s) adicionada(s).`);
   } catch (e) { reportErr(e); }
 }
 function openFizModal(id) {
@@ -2098,6 +2140,7 @@ document.addEventListener("click", async (ev) => {
     case "invite": return makeInvite();
     case "ativ-desfazer": return desfazerCompra(id);
     case "periodo": state.periodo = num(v, 30); return renderTab();
+    case "receitas-base": return openReceitasBase();
     case "comemos-em-casa": return comemosEmCasa();
     case "usar-consumo": try { await S().update(P(), "itens", id, { consumoSemanal: num(v), ...carimbo() }); toast("Consumo atualizado."); } catch (e) { reportErr(e); } return;
     case "ativ-del":
@@ -2143,6 +2186,7 @@ document.addEventListener("submit", (ev) => {
     agentForm: () => saveAgent(),
     localForm: () => saveLocal(),
     catForm: () => saveCategoria(),
+    receitasBaseForm: () => saveReceitasBase(f),
     monitorForm: () => saveMonitor()
   };
   modalHandlers[f.id]?.();
