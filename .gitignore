@@ -1,0 +1,5 @@
+# segredos do monitor — NUNCA subir para o GitHub (o repositório é público)
+monitor/config.json
+monitor/conta-servico-fcm.json
+monitor/*.log
+__pycache__/
