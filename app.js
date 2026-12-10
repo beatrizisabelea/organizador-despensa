@@ -134,8 +134,9 @@ function semanasMeta(item) {
   return num(state.pantry?.metaPadraoSemanas, 12);
 }
 function metaDe(item) {
-  if (item.metaModo === "fixa") return num(item.metaFixa);
-  return Math.ceil(num(item.consumoSemanal) * semanasMeta(item) * 2) / 2;
+  if (item.metaModo === "fixa") return Math.ceil(num(item.metaFixa) - 1e-9);
+  // sempre um número inteiro de unidades (pacote, lata, caixa…): nunca "meia" unidade
+  return Math.ceil(num(item.consumoSemanal) * semanasMeta(item) - 1e-9);
 }
 
 function statusDe(item) {
@@ -1000,7 +1001,7 @@ function openItemModal(id) {
       </div>
       <div class="grid-2" style="margin-top:8px">
         <div><label class="label">Semanas (se próprias)</label><input id="fMetaSem" type="number" min="0" step="1" value="${esc(it.metaSemanas ?? "")}" /></div>
-        <div><label class="label">Quantidade (se fixa)</label><input id="fMetaFixa" type="number" min="0" step="0.5" value="${esc(it.metaFixa ?? "")}" /></div>
+        <div><label class="label">Quantidade (se fixa)</label><input id="fMetaFixa" type="number" min="0" step="1" value="${esc(it.metaFixa ?? "")}" /></div>
       </div>
       <p class="muted tiny">Meta atual: ${fmtNum(metaDe(it))} ${esc(it.unidade)}. Precisa comprar ≤ 1/3 da meta · Esperar promoção ≤ 1/2.</p>
     </fieldset>
