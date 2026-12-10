@@ -119,7 +119,7 @@ function registroPreco(it, preco, extra = {}) {
   return {
     itemId: it.id, nome: it.nome, preco: round2(preco), embQtd, embMedida,
     precoBase: precoPorBase(preco, embQtd, embMedida), base: BASE_DE[embMedida] || "unid",
-    mercado: clamp(extra.mercado, 40), data: extra.data || todayISO(), origem: extra.origem || "manual", por: quem(), criadoEm: nowISO()
+    mercado: clamp(extra.mercado, 40), marca: clamp(extra.marca, 40), data: extra.data || todayISO(), origem: extra.origem || "manual", por: quem(), criadoEm: nowISO()
   };
 }
 
@@ -687,8 +687,14 @@ function renderEstoque() {
 
   const recCard = (it) => {
     const st = statusDe(it);
+    const qtdLotes = (it.lotes || []).reduce((s, l) => s + num(l.qtd), 0);
+    const lote = loteMaisProximo(it);
+    const dl = lote ? daysUntil(lote.validade) : Infinity;
     return `<div class="card item-card">
       <div class="top"><div><div class="item-name">${esc(it.nome)}</div><div class="muted tiny">${esc(it.categoria)} · ${esc(it.armazenamento)}</div></div>${pillHtml(st)}</div>
+      ${qtdLotes > 0 ? `<div class="row-between small"><span><span class="strong">${fmtNum(qtdLotes)}</span> ${esc(it.unidade)}${lote?.marca ? " · " + esc(lote.marca) : ""}</span>
+        <span class="${dl <= 7 ? "danger-text" : "muted"}">${lote ? "Vence: " + esc(fmtDate(lote.validade)) : ""}</span>
+        <button type="button" class="btn btn-outline btn-sm" data-act="ajustar" data-id="${esc(it.id)}" data-v="-1">Usei 1</button></div>` : ""}
       <div class="state-btns">
         ${["tem", "acabando", "acabou"].map((s) => `<button type="button" class="state-btn ${it.estado === s ? "on-" + s : ""}" data-act="estado" data-id="${esc(it.id)}" data-v="${s}">${{ tem: "Tem", acabando: "Acabando", acabou: "Acabou" }[s]}</button>`).join("")}
       </div>
@@ -893,17 +899,27 @@ async function setEstado(id, estado) {
 }
 
 // delta > 0 = comprei; delta < 0 = usei (FIFO). Usa transação para não perder edições simultâneas.
-async function ajustarEstoque(id, delta, validadeISO) {
+async function ajustarEstoque(id, delta, validadeISO, marca = "") {
   try {
     await S().transact(P(), "itens", id, (it) => {
       if (tipoDe(it) === "recorrente") {
-        if (delta > 0) Object.assign(it, { estado: "tem", naLista: false });
+        // recorrente também guarda lotes (quantidade, validade e marca), sem meta
+        const tinha = (it.lotes || []).reduce((s, l) => s + num(l.qtd), 0);
+        if (delta > 0) {
+          const val = validadeISO || (num(it.validadeDias) > 0 ? addDaysISO(num(it.validadeDias)) : "");
+          it.lotes = [...(it.lotes || []), { qtd: delta, validade: val, marca: clamp(marca, 40) }];
+          Object.assign(it, { estado: "tem", naLista: false });
+        } else if (tinha > 0) {
+          it.lotes = consumirLotes(it.lotes, Math.min(tinha, -delta));
+          if (!it.lotes.length) it.estado = "acabou";
+        }
+        it.estoque = round2((it.lotes || []).reduce((s, l) => s + num(l.qtd), 0));
         return { ...it, ...carimbo() };
       }
       const atual = num(it.estoque);
       if (delta > 0) {
         const val = validadeISO || (num(it.validadeDias) > 0 ? addDaysISO(num(it.validadeDias)) : "");
-        it.lotes = [...(it.lotes || []), { qtd: delta, validade: val }];
+        it.lotes = [...(it.lotes || []), { qtd: delta, validade: val, marca: clamp(marca, 40) }];
         it.estoque = round2(atual + delta);
         it.naLista = false;
       } else {
@@ -920,7 +936,7 @@ async function ajustarEstoque(id, delta, validadeISO) {
 async function marcarAcabou(id) {
   try {
     await S().transact(P(), "itens", id, (it) => {
-      if (tipoDe(it) === "recorrente") return { ...it, estado: "acabou", ...carimbo() };
+      if (tipoDe(it) === "recorrente") return { ...it, estado: "acabou", lotes: [], estoque: 0, ...carimbo() };
       return { ...it, estoque: 0, lotes: [], conferido: true, ...carimbo() };
     });
   } catch (e) { reportErr(e); }
@@ -1020,8 +1036,8 @@ function openItemModal(id) {
     </fieldset>
     <div><label class="label">Critério / preferência (o agente segue isso)</label><textarea id="fCrit" rows="2" maxlength="300">${esc(it.criterio)}</textarea></div>
     <div><label class="label">Dica de conservação</label><textarea id="fDica" rows="2" maxlength="300">${esc(it.dica)}</textarea></div>
-    <fieldset><legend>Estoque e lotes (despensa)</legend>
-      <div id="lotesBox" class="stack-sm">${lotes.map((l) => loteRow(l.qtd, l.validade)).join("")}</div>
+    <fieldset><legend>Estoque e lotes (validade e marca)</legend>
+      <div id="lotesBox" class="stack-sm">${lotes.map((l) => loteRow(l.qtd, l.validade, l.marca)).join("")}</div>
       <div class="row-between" style="margin-top:8px"><button type="button" class="link small" data-act="lote-add">+ Adicionar lote</button><span class="muted tiny">O estoque é a soma dos lotes.</span></div>
     </fieldset>
     ${id ? historicoDoItem(id) : ""}
@@ -1031,7 +1047,7 @@ function openItemModal(id) {
     </div>
   </form>`);
 }
-const loteRow = (qtd = 1, validade = "") => `<div class="row lote-row"><input type="number" min="0" step="0.5" class="lote-qtd" value="${esc(qtd)}" aria-label="Quantidade" /><input type="date" class="lote-val" value="${esc(validade)}" aria-label="Validade" /><button type="button" class="btn btn-ghost btn-sm" data-act="lote-del">×</button></div>`;
+const loteRow = (qtd = 1, validade = "", marca = "") => `<div class="row lote-row"><input type="number" min="0" step="0.5" class="lote-qtd" value="${esc(qtd)}" aria-label="Quantidade" style="width:80px" /><input type="date" class="lote-val" value="${esc(validade)}" aria-label="Validade" /><input class="lote-marca" maxlength="40" value="${esc(marca || "")}" placeholder="Marca" aria-label="Marca" /><button type="button" class="btn btn-ghost btn-sm" data-act="lote-del">×</button></div>`;
 function historicoDoItem(id) {
   const h = state.historico.filter((x) => x.itemId === id).slice(0, 6);
   if (!h.length) return "";
@@ -1040,7 +1056,7 @@ function historicoDoItem(id) {
 
 async function saveItem(form) {
   const id = form.dataset.id;
-  const lotes = $$(".lote-row", form).map((r) => ({ qtd: round2(num($(".lote-qtd", r).value)), validade: $(".lote-val", r).value || "" })).filter((l) => l.qtd > 0);
+  const lotes = $$(".lote-row", form).map((r) => ({ qtd: round2(num($(".lote-qtd", r).value)), validade: $(".lote-val", r).value || "", marca: clamp($(".lote-marca", r).value, 40) })).filter((l) => l.qtd > 0);
   const old = id ? itemById(id) : null;
   const tipo = (form.querySelector("input[name=fTipo]:checked") || {}).value || "auto";
   const base = {
@@ -1287,27 +1303,54 @@ function lerListaCompra(texto) {
   }
   return out;
 }
+// Marcas conhecidas + as que a casa já usou (marca fixa dos itens e marca dos lotes).
+const MARCAS = ["Sadia", "Perdigão", "Seara", "Aurora", "Swift", "Friboi", "Catupiry", "Itambé", "Italac", "Piracanjuba", "Nestlé", "Ninho", "Molico", "Elegê", "Parmalat", "Tirolez", "Président", "Vigor", "Danone", "Polenghi", "Scala", "Quatá", "Barilla", "Adria", "Renata", "Galo", "Divella", "Camil", "Tio João", "Prato Fino", "Kicaldo", "Yoki", "Kitano", "Sazón", "Sazon", "BR Spices", "Knorr", "Maggi", "Ajinomoto", "Fugini", "Quero", "Heinz", "Hellmann's", "Pomarola", "Elefante", "Gomes da Costa", "Coqueiro", "Pescador", "Liza", "Soya", "Gallo", "Andorinha", "Borges", "Qualy", "Doriana", "Aviação", "Fleischmann", "Dona Benta", "Pilão", "Melitta", "3 Corações", "Tamanduá Bandeira", "Coca-Cola", "Guaraná Antarctica", "Del Valle", "Natural One", "Ypê", "Omo", "Comfort", "Downy", "Veja", "Pinho Sol", "Finish", "Neve", "Personal", "Scott", "Bombril", "Fiat Lux", "Whiskas", "Royal Canin", "Premier", "GranPlus", "Golden", "Guabi", "Pipicat", "Minuano", "Bauducco", "Wickbold", "Pullman", "Seven Boys", "Visconti"];
+function marcasConhecidas() {
+  const daCasa = state.itens.flatMap((i) => [i.marcaFixa, ...(i.lotes || []).map((l) => l.marca)]).filter(Boolean);
+  return [...new Set([...daCasa, ...MARCAS])].sort((a, b) => b.length - a.length); // nomes longos primeiro ("BR Spices" antes de "BR")
+}
+// Separa a marca e o tamanho do nome: "Requeijão Light Catupiry 200g" -> { generico: "Requeijão Light", marca: "Catupiry" }
+function separarMarca(nome) {
+  let txt = String(nome || "").replace(/\(.*?\)/g, " ");
+  let marca = "";
+  for (const m of marcasConhecidas()) {
+    const re = new RegExp(`(^|[^\\p{L}])${m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\p{L}])`, "iu");
+    if (re.test(txt)) { marca = m; txt = txt.replace(re, "$1"); break; }
+  }
+  const generico = txt
+    .replace(/(?:\d+\s*[x×]\s*)?\d+(?:[.,]\d+)?\s*(kg|g|gr|ml|l|lt|litros?)\b/gi, " ")
+    .replace(/\s+/g, " ").replace(/^[\s,–-]+|[\s,–-]+$/g, "").trim();
+  return { marca, generico: clamp(generico || nome, 80) };
+}
 const pareceLista = (texto) => lerListaCompra(texto).some((x) => x.preco > 0 || x.validade);
 
 function parseNota() {
   const txt = fval("nTexto");
   const nfce = lerTextoNfce(txt);
-  const lista = nfce.length ? [] : lerListaCompra(txt).filter((x) => x.preco > 0 || x.validade);
+  const listaToda = nfce.length ? [] : lerListaCompra(txt);
+  const lista = listaToda.some((x) => x.preco > 0 || x.validade) ? listaToda : []; // sem preço/validade em algumas linhas também vale
   const base = nfce.length ? nfce : lista.length ? lista : txt.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 80).map((l) => {
     const p = l.split(/\s*[|;]\s*/);
     return { nome: clamp(p[0], 80), qtd: num(p[1], 1), preco: num(p[2], 0), validade: /^\d{4}-\d{2}-\d{2}$/.test(p[3] || "") ? p[3] : "" };
   });
-  const rows = base.map((r) => ({ ...r, validade: r.validade || "", itemId: melhorItem(r.nome)?.id || "" }));
+  const rows = base.map((r) => {
+    const { marca, generico } = separarMarca(r.nome);
+    return { ...r, original: r.nome, marca, nome: generico, validade: r.validade || "", itemId: (melhorItem(generico) || melhorItem(r.nome))?.id || "" };
+  });
   $("#notaPreview").innerHTML = rows.length ? `
     ${rows.map((r) => `<div class="card nota-row" style="padding:10px">
-      <div class="small strong">${esc(r.nome)}</div>
+      <div class="muted tiny">${esc(r.original)}</div>
+      <div class="grid-2" style="margin-top:6px">
+        <div><label class="label">Nome do item</label><input class="n-nome" maxlength="80" value="${esc(r.nome)}" /></div>
+        <div><label class="label">Marca (vai para o lote)</label><input class="n-marca" maxlength="40" value="${esc(r.marca)}" /></div>
+      </div>
       <div class="grid-3" style="margin-top:6px">
         <select class="n-item" aria-label="Item"><option value="">Ignorar esta linha</option><option value="__novo" ${r.itemId ? "" : "selected"}>+ Criar item novo</option>${state.itens.map((i) => opt(i.id, i.nome, i.id === r.itemId)).join("")}</select>
         <input class="n-qtd" type="number" min="0" step="0.5" value="${esc(r.qtd)}" aria-label="Quantidade" />
         <input class="n-preco" type="number" min="0" step="0.01" value="${esc(r.preco)}" aria-label="Preço unitário" />
       </div>
       <input class="n-val" type="date" value="${esc(r.validade)}" style="margin-top:6px" aria-label="Validade" />
-      <input class="n-nome" type="hidden" value="${esc(r.nome)}" />
+      <input class="n-orig" type="hidden" value="${esc(r.original)}" />
     </div>`).join("")}
     <div class="modal-foot"><span class="muted tiny">Confira o item de destino de cada linha.</span><button type="button" class="btn btn-primary" data-act="nota-save">Lançar no estoque</button></div>` : `<p class="muted small">Nenhuma linha reconhecida.</p>`;
 }
@@ -1321,13 +1364,19 @@ async function saveNota() {
       const qtd = Math.max(0, num($(".n-qtd", row).value));
       const preco = Math.max(0, num($(".n-preco", row).value));
       const val = $(".n-val", row).value;
-      const nome = $(".n-nome", row).value;
+      const nome = clamp($(".n-nome", row).value, 80) || "Item";
+      const marca = clamp($(".n-marca", row).value, 40);
       if (!itemId) continue;
-      const tam = tamanhoDoNome(nome);
-      if (itemId === "__novo") itemId = await S().add(P(), "itens", novoItem({ nome, conferido: true, ...(tam || {}) }));
-      if (qtd > 0) await ajustarEstoque(itemId, qtd, val || undefined);
+      const tam = tamanhoDoNome($(".n-orig", row).value) || tamanhoDoNome(nome);
+      if (itemId === "__novo") {
+        // mesmo nome de um item que já existe (ex.: outra marca)? usa o existente em vez de duplicar
+        const igual = state.itens.find((i) => norm(i.nome) === norm(nome));
+        const dias = val ? Math.max(1, daysUntil(val)) : 30; // validade do rótulo define se é despensa (>= 60 dias) ou recorrente
+        itemId = igual ? igual.id : await S().add(P(), "itens", novoItem({ nome, conferido: true, validadeDias: dias, ...(tam || {}) }));
+      }
+      if (qtd > 0) await ajustarEstoque(itemId, qtd, val || undefined, marca);
       const itx = itemById(itemId) || { id: itemId, nome };
-      if (preco > 0) await S().add(P(), "historico_precos", registroPreco(itx, preco, { mercado, data, origem: "nota", ...(tam || {}) }));
+      if (preco > 0) await S().add(P(), "historico_precos", registroPreco(itx, preco, { mercado, data, origem: "nota", marca, ...(tam || {}) }));
       n++;
     }
     closeModal();
@@ -1764,6 +1813,11 @@ document.addEventListener("submit", (ev) => {
 });
 
 document.addEventListener("input", (ev) => {
+  if (ev.target.id === "nTexto") {
+    clearTimeout(state._notaT);
+    state._notaT = setTimeout(() => { if (fval("nTexto").trim()) parseNota(); }, 500);
+    return;
+  }
   if (ev.target.dataset.input === "cat-busca") {
     const q = norm(ev.target.value);
     $$(".dd-opt").forEach((o) => o.classList.toggle("hidden", !o.dataset.nome.includes(q)));
