@@ -9,7 +9,11 @@ service cloud.firestore {
 
     function signedIn() { return request.auth != null; }
     function pantry(id) { return get(/databases/$(database)/documents/despensas/$(id)).data; }
-    function isMember(id) { return signedIn() && request.auth.uid in pantry(id).membros; }
+    function acessoValido(p) {
+      return p.membrosInfo.get(request.auth.uid, {}).get('acessoAte', null) == null
+          || p.membrosInfo[request.auth.uid].acessoAte > request.time;
+    }
+    function isMember(id) { let p = pantry(id); return signedIn() && request.auth.uid in p.membros && acessoValido(p); }
     function isAgent(id) { return signedIn() && pantry(id).get('agente', null) == request.auth.uid; }
 
     function conviteValido(code, id) {
@@ -19,7 +23,7 @@ service cloud.firestore {
 
     // ---------------------------------------------------------------- despensas
     match /despensas/{id} {
-      allow get: if signedIn() && (request.auth.uid in resource.data.membros
+      allow get: if signedIn() && ((request.auth.uid in resource.data.membros && acessoValido(resource.data))
                                    || resource.data.get('agente', null) == request.auth.uid);
       // consulta "minhas despensas" (where membros array-contains meu uid)
       allow list: if signedIn() && request.auth.uid in resource.data.membros;
@@ -50,7 +54,10 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['membros', 'membrosInfo', 'ultimoConvite'])
           && request.resource.data.membros == resource.data.membros.concat([request.auth.uid])
           && request.resource.data.membrosInfo.diff(resource.data.membrosInfo).affectedKeys().hasOnly([request.auth.uid])
-          && conviteValido(request.resource.data.ultimoConvite, id));
+          && conviteValido(request.resource.data.ultimoConvite, id)
+          // o prazo de acesso é o do convite: ninguém estende o próprio acesso
+          && request.resource.data.membrosInfo[request.auth.uid].get('acessoAte', null)
+             == get(/databases/$(database)/documents/convites/$(request.resource.data.ultimoConvite)).data.get('acessoAte', null));
 
       allow delete: if signedIn() && resource.data.dono == request.auth.uid;
 
@@ -60,6 +67,12 @@ service cloud.firestore {
         allow create, update: if isMember(id)
           && request.resource.data.nome is string && request.resource.data.nome.size() <= 80;
         allow delete: if isMember(id);
+      }
+      // registro do que cada membro fez (para o aviso "enquanto você esteve fora")
+      match /atividades/{doc} {
+        allow read: if isMember(id);
+        allow create: if isMember(id) && request.resource.data.uid == request.auth.uid
+          && request.resource.data.texto is string && request.resource.data.texto.size() <= 160;
       }
       match /prontos/{doc} {
         allow read, write: if isMember(id);
@@ -106,7 +119,8 @@ service cloud.firestore {
         && request.resource.data.criadoPor == request.auth.uid
         && request.resource.data.usado == false
         && request.resource.data.expiraEm is timestamp
-        && request.resource.data.expiraEm < request.time + duration.value(8, 'd');
+        && request.resource.data.expiraEm < request.time + duration.value(8, 'd')
+        && (request.resource.data.get('acessoAte', null) == null || request.resource.data.acessoAte is timestamp);
       // marcar como usado: só quem acabou de entrar na despensa com ele
       allow update: if signedIn()
         && resource.data.usado == false

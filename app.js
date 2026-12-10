@@ -281,13 +281,15 @@ function createFirebaseStore(fbUser) {
         else tx.set(ref, next);
       });
     },
-    async createInvite(pid) {
+    async createInvite(pid, acessoDias = 0) {
       const code = randomCode(20);
       await fs.setDoc(fs.doc(db, "convites", code), {
         despensaId: pid,
         criadoPor: user.uid,
         usado: false,
-        expiraEm: fs.Timestamp.fromDate(new Date(Date.now() + 7 * 86400000))
+        expiraEm: fs.Timestamp.fromDate(new Date(Date.now() + 7 * 86400000)),
+        // 0 = morador (acesso permanente); senão, o acesso termina nesse dia
+        acessoAte: acessoDias > 0 ? fs.Timestamp.fromDate(new Date(Date.now() + acessoDias * 86400000)) : null
       });
       return code;
     },
@@ -301,12 +303,15 @@ function createFirebaseStore(fbUser) {
       const b = fs.writeBatch(db);
       b.update(P(inv.despensaId), {
         membros: fs.arrayUnion(user.uid),
-        [`membrosInfo.${user.uid}`]: { nome: clamp(nome, 40) },
+        [`membrosInfo.${user.uid}`]: { nome: clamp(nome, 40), acessoAte: inv.acessoAte || null },
         ultimoConvite: code
       });
       b.update(cRef, { usado: true, usadoPor: user.uid });
       await b.commit();
       return inv.despensaId;
+    },
+    logAtividade(pid, texto) {
+      return fs.addDoc(C(pid, "atividades"), { uid: user.uid, por: user.displayName, texto: clamp(texto, 160), em: nowISO() }).catch(() => {});
     },
     leavePantry: (pid) => fs.updateDoc(P(pid), { membros: fs.arrayRemove(user.uid), [`membrosInfo.${user.uid}`]: fs.deleteField() }),
     removeMember: (pid, uid) => fs.updateDoc(P(pid), { membros: fs.arrayRemove(uid), [`membrosInfo.${uid}`]: fs.deleteField() }),
@@ -354,6 +359,7 @@ function createMemoryStore() {
       notify();
     },
     async createInvite(pid) { const code = randomCode(20); invites[code] = { despensaId: pid, usado: false }; return code; },
+    logAtividade() {},
     async joinWithInvite(code) {
       const inv = invites[code];
       if (!inv) throw new Error("No modo demonstração os convites só funcionam dentro desta aba.");
@@ -571,7 +577,9 @@ async function openPantry(pid) {
   const s = state.store;
   state.unsub.push(
     s.watchPantry(pid, (p) => {
-      if (!p || !(p.membros || []).includes(state.user.uid)) {
+      const ate = p?.membrosInfo?.[state.user.uid]?.acessoAte;
+      const venceu = ate && (ate.toDate ? ate.toDate() : new Date(ate)) < new Date();
+      if (!p || !(p.membros || []).includes(state.user.uid) || venceu) {
         if (state.pantryId === pid) { toast("Você não tem mais acesso a essa despensa.", true); goPantries(); }
         return;
       }
@@ -583,6 +591,7 @@ async function openPantry(pid) {
     s.watchCol(pid, "prontos", (a) => { state.prontos = a; renderHeader(); renderTab(); }),
     s.watchCol(pid, "receitas", (a) => { state.receitas = a.sort((x, y) => x.nome.localeCompare(y.nome)); renderTab(); }),
     s.watchCol(pid, "guia_rotulos", (a) => { state.rotulos = a; renderTab(); }),
+    ...(s.mode === "cloud" ? [s.watchCol(pid, "atividades", (a) => mostrarNovidades(pid, a), { orderBy: "em", dir: "desc", limit: 80 })] : []),
     s.watchCol(pid, "historico_precos", (a) => { state.historico = a; renderTab(); }, { orderBy: "data", dir: "desc", limit: 300 }),
     s.watchDoc(pid, "dashboard_diario", "hoje", (d) => {
       state.dashboard = d;
@@ -600,7 +609,27 @@ async function openPantry(pid) {
   setTab(state.tab);
 }
 
+// Pop-up "enquanto você esteve fora": o que os outros membros fizeram desde a sua última visita.
+function mostrarNovidades(pid, atividades) {
+  if (state._novidadesVistas === pid) return; // só na entrada
+  state._novidadesVistas = pid;
+  const chave = `despensa_visita_${pid}_${state.user.uid}`;
+  let ultima = null;
+  try { ultima = localStorage.getItem(chave); localStorage.setItem(chave, nowISO()); } catch {}
+  if (!ultima) return;
+  const novas = atividades.filter((a) => a.em > ultima && a.uid !== state.user.uid).slice(0, 40);
+  if (!novas.length) return;
+  const porPessoa = {};
+  for (const a of novas) (porPessoa[a.por || "Alguém"] ||= []).push(a);
+  openModal(`${modalHead("Enquanto você esteve fora")}
+    <div class="stack">${Object.entries(porPessoa).map(([quemFez, arr]) => `<div class="card"><h3>${esc(quemFez)}</h3>
+      ${arr.map((a) => `<div class="list-row"><span>${esc(a.texto)}</span><span class="muted tiny">${esc(fmtDateTime(a.em))}</span></div>`).join("")}</div>`).join("")}
+      <div class="modal-foot"><span></span><button type="button" class="btn btn-primary" data-act="modal-close">Entendi</button></div></div>`);
+}
+const registrar = (texto) => { try { S().logAtividade?.(P(), texto); } catch {} };
+
 function closePantry() {
+  state._novidadesVistas = null;
   state.unsub.forEach((u) => { try { u(); } catch {} });
   state.unsub = [];
   Object.assign(state, { pantryId: null, pantry: null, itens: [], prontos: [], receitas: [], rotulos: [], historico: [], dashboard: null });
@@ -893,6 +922,7 @@ const P = () => state.pantryId;
 const itemById = (id) => state.itens.find((i) => i.id === id);
 
 async function setEstado(id, estado) {
+  registrar(`${itemById(id)?.nome || "Item"}: marcou "${{ tem: "tem", acabando: "acabando", acabou: "acabou" }[estado] || estado}"`);
   try {
     await S().update(P(), "itens", id, { estado, naLista: estado === "tem" ? false : itemById(id)?.naLista || false, conferido: true, ...carimbo() });
   } catch (e) { reportErr(e); }
@@ -900,6 +930,8 @@ async function setEstado(id, estado) {
 
 // delta > 0 = comprei; delta < 0 = usei (FIFO). Usa transação para não perder edições simultâneas.
 async function ajustarEstoque(id, delta, validadeISO, marca = "") {
+  const nomeIt = itemById(id)?.nome || "Item";
+  registrar(delta > 0 ? `Comprou ${fmtNum(delta)} ${nomeIt}${marca ? " (" + marca + ")" : ""}` : `Usou ${fmtNum(-delta)} ${nomeIt}`);
   try {
     await S().transact(P(), "itens", id, (it) => {
       if (tipoDe(it) === "recorrente") {
@@ -934,6 +966,7 @@ async function ajustarEstoque(id, delta, validadeISO, marca = "") {
 }
 
 async function marcarAcabou(id) {
+  registrar(`${itemById(id)?.nome || "Item"}: acabou`);
   try {
     await S().transact(P(), "itens", id, (it) => {
       if (tipoDe(it) === "recorrente") return { ...it, estado: "acabou", lotes: [], estoque: 0, ...carimbo() };
@@ -1237,6 +1270,7 @@ function openFizModal(id) {
 async function saveFiz(form) {
   const r = state.receitas.find((x) => x.id === form.dataset.id);
   if (!r) return;
+  registrar(`Fez a receita ${r.nome}`);
   try {
     for (const ing of r.ingredientes || []) {
       const it = itemById(ing.itemId);
@@ -1432,7 +1466,8 @@ async function saveRotulo() {
 function openSettings() {
   const p = state.pantry;
   const souDono = p.dono === state.user.uid;
-  const membros = (p.membros || []).map((uid) => ({ uid, nome: p.membrosInfo?.[uid]?.nome || "Membro" }));
+  const isoDe = (t) => (t ? (t.toDate ? t.toDate() : new Date(t)).toISOString().slice(0, 10) : null);
+  const membros = (p.membros || []).map((uid) => ({ uid, nome: p.membrosInfo?.[uid]?.nome || "Membro", acessoAte: isoDe(p.membrosInfo?.[uid]?.acessoAte) }));
   openModal(`${modalHead("Ajustes da despensa")}
   <form id="settingsForm" class="stack">
     <div><label class="label">Nome</label><input id="sNome" maxlength="40" required value="${esc(p.nome)}" /></div>
@@ -1460,7 +1495,7 @@ function openSettings() {
   <div class="divider" style="margin:18px 0"></div>
   <div class="stack-sm">
     <h3>Membros</h3>
-    ${membros.map((m) => `<div class="list-row"><span>${esc(m.nome)}${m.uid === p.dono ? ' <span class="pill pill-soft">dono</span>' : ""}${m.uid === state.user.uid ? ' <span class="muted tiny">(você)</span>' : ""}</span>
+    ${membros.map((m) => `<div class="list-row"><span>${esc(m.nome)}${m.uid === p.dono ? ' <span class="pill pill-soft">dono</span>' : ""}${m.acessoAte ? ` <span class="pill pill-promo">até ${esc(fmtDate(m.acessoAte))}</span>` : m.uid !== p.dono ? ' <span class="pill pill-ok">morador</span>' : ""}${m.uid === state.user.uid ? ' <span class="muted tiny">(você)</span>' : ""}</span>
       ${souDono && m.uid !== p.dono ? `<button type="button" class="btn btn-danger btn-sm" data-act="member-remove" data-id="${esc(m.uid)}">Remover</button>` : ""}</div>`).join("")}
     <h3 style="margin-top:14px">Onde vocês compram</h3>
     ${locaisDaCasa().map((l, i) => `<div class="list-row"><span>${esc(l.nome)}${num(l.desconto) ? ` <span class="pill pill-ok">-${fmtNum(l.desconto)}%</span>` : ""}${l.beneficio ? ` <span class="muted tiny">${esc(l.beneficio)}</span>` : ""}</span>
@@ -1472,7 +1507,9 @@ function openSettings() {
       <button type="submit" class="btn btn-outline btn-sm">+ Adicionar local</button>
     </form>
     <h3 style="margin-top:14px">Convites</h3>
-    <button type="button" class="btn btn-outline" data-act="invite">Gerar convite (uso único, vale 7 dias)</button>
+    <p class="muted tiny">Quem entra fica na despensa até você remover. O link do convite é que vale 7 dias para ser usado.</p>
+    <div class="row wrap-row"><select id="convAcesso" style="width:auto">${[[0, "Morador (acesso permanente)"], [1, "Visita: 1 dia"], [7, "1 semana"], [30, "1 mês"], [90, "3 meses"]].map(([v, l]) => opt(v, l)).join("")}</select>
+    <button type="button" class="btn btn-outline" data-act="invite">Gerar convite</button></div>
     <div id="inviteBox"></div>
     ${!souDono ? `<button type="button" class="btn btn-danger btn-sm" data-act="leave">Sair desta despensa</button>` : ""}
   </div>
@@ -1543,9 +1580,10 @@ async function saveAgent() {
 }
 async function makeInvite() {
   try {
-    const code = await S().createInvite(P());
+    const dias = num(fval("convAcesso"), 0);
+    const code = await S().createInvite(P(), dias);
     const link = `${location.origin}${location.pathname}?convite=${code}`;
-    $("#inviteBox").innerHTML = `<div class="card card-soft stack-sm"><div class="small">Mande para a pessoa (só funciona uma vez, por 7 dias):</div>
+    $("#inviteBox").innerHTML = `<div class="card card-soft stack-sm"><div class="small">Mande para a pessoa. O link funciona uma vez, por 7 dias. Acesso: <strong>${dias ? `até ${fmtDate(addDaysISO(dias))}` : "permanente, até você remover"}</strong>.</div>
       <input readonly value="${esc(link)}" id="inviteLink" /><div class="row"><button type="button" class="btn btn-primary btn-sm" data-act="copy-invite">Copiar link</button><span class="muted tiny">Código: ${esc(code)}</span></div></div>`;
   } catch (e) { reportErr(e); }
 }
