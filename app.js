@@ -1,7 +1,7 @@
 // Organizador de Despensa — app.js
 // Sem IA: voz pelo reconhecimento do próprio navegador e comandos interpretados por regras.
 // Segurança: todo texto que vem do banco (de outros membros ou do agente) passa por esc()/safeUrl().
-import { CATALOGO, CATEGORIAS, EMB } from "./catalogo.js";
+import { CATALOGO, CATEGORIAS, EMB, RECEITAS_BASE } from "./catalogo.js";
 
 // A apiKey do Firebase não é segredo: quem protege os dados são as regras do Firestore (firestore.rules).
 const firebaseConfig = {
@@ -310,8 +310,8 @@ function createFirebaseStore(fbUser) {
       await b.commit();
       return inv.despensaId;
     },
-    logAtividade(pid, texto) {
-      return fs.addDoc(C(pid, "atividades"), { uid: user.uid, por: user.displayName, texto: clamp(texto, 160), em: nowISO() }).catch(() => {});
+    logAtividade(pid, texto, extra = {}) {
+      return fs.addDoc(C(pid, "atividades"), { ...extra, uid: user.uid, por: user.displayName, texto: clamp(texto, 160), em: nowISO() }).catch(() => {});
     },
     leavePantry: (pid) => fs.updateDoc(P(pid), { membros: fs.arrayRemove(user.uid), [`membrosInfo.${user.uid}`]: fs.deleteField() }),
     removeMember: (pid, uid) => fs.updateDoc(P(pid), { membros: fs.arrayRemove(uid), [`membrosInfo.${uid}`]: fs.deleteField() }),
@@ -359,7 +359,7 @@ function createMemoryStore() {
       notify();
     },
     async createInvite(pid) { const code = randomCode(20); invites[code] = { despensaId: pid, usado: false }; return code; },
-    logAtividade() {},
+    logAtividade(pid, texto, extra = {}) { return this.add(pid, "atividades", { ...extra, uid: user.uid, por: user.displayName, texto: clamp(texto, 160), em: nowISO() }); },
     async joinWithInvite(code) {
       const inv = invites[code];
       if (!inv) throw new Error("No modo demonstração os convites só funcionam dentro desta aba.");
@@ -591,7 +591,7 @@ async function openPantry(pid) {
     s.watchCol(pid, "prontos", (a) => { state.prontos = a; renderHeader(); renderTab(); }),
     s.watchCol(pid, "receitas", (a) => { state.receitas = a.sort((x, y) => x.nome.localeCompare(y.nome)); renderTab(); }),
     s.watchCol(pid, "guia_rotulos", (a) => { state.rotulos = a; renderTab(); }),
-    ...(s.mode === "cloud" ? [s.watchCol(pid, "atividades", (a) => mostrarNovidades(pid, a), { orderBy: "em", dir: "desc", limit: 80 })] : []),
+    s.watchCol(pid, "atividades", (a) => { state.atividades = a; mostrarNovidades(pid, a); renderTab(); }, { orderBy: "em", dir: "desc", limit: 2000 }),
     s.watchCol(pid, "historico_precos", (a) => { state.historico = a; renderTab(); }, { orderBy: "data", dir: "desc", limit: 300 }),
     s.watchDoc(pid, "dashboard_diario", "hoje", (d) => {
       state.dashboard = d;
@@ -626,13 +626,13 @@ function mostrarNovidades(pid, atividades) {
       ${arr.map((a) => `<div class="list-row"><span>${esc(a.texto)}</span><span class="muted tiny">${esc(fmtDateTime(a.em))}</span></div>`).join("")}</div>`).join("")}
       <div class="modal-foot"><span></span><button type="button" class="btn btn-primary" data-act="modal-close">Entendi</button></div></div>`);
 }
-const registrar = (texto) => { try { S().logAtividade?.(P(), texto); } catch {} };
+const registrar = (texto, extra = {}) => { try { S().logAtividade?.(P(), texto, extra); } catch {} };
 
 function closePantry() {
   state._novidadesVistas = null;
   state.unsub.forEach((u) => { try { u(); } catch {} });
   state.unsub = [];
-  Object.assign(state, { pantryId: null, pantry: null, itens: [], prontos: [], receitas: [], rotulos: [], historico: [], dashboard: null });
+  Object.assign(state, { pantryId: null, pantry: null, itens: [], prontos: [], receitas: [], rotulos: [], historico: [], atividades: [], dashboard: null });
 }
 function goPantries() {
   closePantry();
@@ -680,7 +680,7 @@ function renderTab() {
     return;
   }
   state._pendingRender = false;
-  const fn = { estoque: renderEstoque, compras: renderCompras, prontos: renderProntos, receitas: renderReceitas, guia: renderGuia }[state.tab];
+  const fn = { estoque: renderEstoque, compras: renderCompras, prontos: renderProntos, receitas: renderReceitas, historico: renderHistorico, painel: renderPainel, guia: renderGuia }[state.tab];
   $("#tabContent").innerHTML = fn ? fn() : "";
 }
 document.addEventListener("focusout", () => setTimeout(() => { if (state._pendingRender) renderTab(); }, 0));
@@ -688,6 +688,44 @@ document.addEventListener("focusout", () => setTimeout(() => { if (state._pendin
 const pillHtml = (st) => `<span class="pill pill-${esc(st.code)}">${esc(st.label)}</span>`;
 
 // ---------------------------------------------------------------- ESTOQUE
+// ---------------------------------------------------------------- MOTIVAÇÃO (usar a despensa, fugir do delivery)
+const sorteia = (arr, semente) => arr[Math.abs(semente) % arr.length];
+function mensagemDoDia() {
+  const agora = new Date(), dia = agora.getDay(), hora = agora.getHours();
+  const fimDeSemana = dia === 6 || dia === 0 || (dia === 5 && hora >= 16);
+  const semente = Number(todayISO().replace(/-/g, "")) + hora;
+  const pronto = state.prontos.filter((p) => num(p.porcoes) > 0).sort((a, b) => String(a.validadeAte).localeCompare(String(b.validadeAte)))[0];
+  const receita = state.receitas.find((r) => !analisaReceita(r).length);
+  const vencendo = state.itens.map((i) => ({ i, l: loteMaisProximo(i) })).filter((x) => x.l && daysUntil(x.l.validade) >= 0 && daysUntil(x.l.validade) <= 10)
+    .sort((a, b) => a.l.validade.localeCompare(b.l.validade))[0];
+  const opcoes = [];
+  if (pronto) opcoes.push(fimDeSemana
+    ? `Bateu a vontade de pedir comida? Tem ${fmtNum(pronto.porcoes)} porção(ões) de ${pronto.nome} no freezer: em 10 minutos o jantar está pronto 🍱`
+    : `${pronto.nome} te esperando no freezer (${fmtNum(pronto.porcoes)} porção(ões)). Almoço resolvido! 🍱`);
+  if (receita) opcoes.push(`Vocês têm tudo para fazer ${receita.nome} hoje. Que tal? 👩‍🍳`);
+  if (vencendo) opcoes.push(`${vencendo.i.nome} vence em ${fmtDate(vencendo.l.validade)}. Bora usar primeiro? ⏳`);
+  const gerais = fimDeSemana
+    ? ["Fim de semana é ótimo para cozinhar juntos e encher o freezer para a semana 💚", "O delivery de hoje pode virar a reserva de amanhã. Que tal cozinhar com o que já tem? 🏠",
+       "Pipoca com tempero da despensa + filme em casa = sábado perfeito 🍿", "Uma panela de escondidinho hoje rende marmitas para a semana inteira 🥘"]
+    : ["Despensa cuidada é dinheiro que fica em casa 💚", "Cozinhar em casa hoje é um presente para o seu eu de amanhã ✨", "Que tal separar as marmitas da semana? Seu eu cansado do plantão agradece 🙌"];
+  return sorteia([...opcoes, ...opcoes, ...gerais], semente); // as sugestões da casa aparecem com mais frequência
+}
+function bannerMotivacao() {
+  const mes = todayISO().slice(0, 7);
+  const casa = (state.atividades || []).filter((a) => a.tipo === "casa" && String(a.em).slice(0, 7) === mes);
+  const economia = casa.reduce((s, a) => s + num(a.economia), 0);
+  return `<div class="card card-soft row-between" style="margin-bottom:14px">
+    <div style="flex:1;min-width:220px"><div class="strong">${esc(mensagemDoDia())}</div>
+      <div class="muted tiny">${casa.length ? `${casa.length} refeição(ões) em casa este mês · ~${esc(brl(economia))} que não foram para o delivery` : "Cada refeição em casa conta: toque no botão quando comerem em casa."}</div></div>
+    <button type="button" class="btn btn-primary btn-sm" data-act="comemos-em-casa">Hoje comemos em casa 🏠</button>
+  </div>`;
+}
+async function comemosEmCasa() {
+  const valor = num(state.pantry?.deliveryMedio, 60);
+  await S().logAtividade(P(), `Comeu em casa em vez de pedir delivery`, { tipo: "casa", economia: valor });
+  toast(sorteia(["Isso! 💚", "Mandou bem! 🏠", "Mais uma para a conta da casa ✨", "O bolso agradece 💸"], Date.now()) + ` ~${brl(valor)} economizados.`);
+}
+
 function renderEstoque() {
   const q = norm(state.busca);
   const lista = state.itens.filter((it) => {
@@ -755,7 +793,7 @@ function renderEstoque() {
     </div>`;
   };
 
-  return filtros + `
+  return bannerMotivacao() + filtros + `
     ${recorrentes.length ? `<div class="section-title"><h2>Recorrentes</h2><span class="muted small">Geladeira e itens que duram pouco</span></div>${agrupar(recorrentes, recCard)}` : ""}
     ${despensa.length ? `<div class="section-title"><h2>Despensa</h2><span class="muted small">Estoque com meta e validade (FIFO)</span></div>${agrupar(despensa, despCard)}` : ""}
     ${!lista.length ? `<div class="card empty">Nenhum item com esses filtros.</div>` : ""}
@@ -881,9 +919,196 @@ function renderReceitas() {
       <button type="button" class="link small" data-act="receita-edit" data-id="${esc(r.id)}">Editar</button>
     </div>
   </div>`).join("");
-  return `<div class="section-title"><h2>Receitas da casa</h2><button type="button" class="btn btn-primary" data-act="receita-new">+ Receita</button></div>
+  return `<div class="section-title"><h2>Receitas da casa</h2><div class="row"><button type="button" class="btn btn-outline" data-act="receitas-base">+ Receitas prontas</button><button type="button" class="btn btn-primary" data-act="receita-new">+ Receita</button></div></div>
     <p class="muted small">Ao marcar "Fiz", os ingredientes saem da despensa e, se a receita rende porções, elas entram em Prontos.</p>
     ${state.receitas.length ? `<div class="cards">${cards}</div>` : `<div class="card empty">Cadastre as receitas que vocês fazem (escondidinho, lasanha, onigiri…) ligando aos itens da despensa.</div>`}`;
+}
+
+// ---------------------------------------------------------------- PAINEL (análise sem IA + conquistas)
+const PERIODOS = [[30, "Mês"], [90, "Trimestre"], [180, "Semestre"], [365, "Ano"]];
+const barra = (pct, cor = "var(--pine-600)") => `<div class="meter" style="height:8px"><div style="width:${Math.max(2, Math.min(100, pct))}%;background:${cor}"></div></div>`;
+function saudeDespensa() {
+  const avaliados = state.itens.filter((i) => statusDe(i).code !== "conferir");
+  if (!avaliados.length) return null;
+  const ok = avaliados.filter((i) => ["ok", "promo"].includes(statusDe(i).code)).length;
+  return Math.round((ok / avaliados.length) * 100);
+}
+// semanas seguidas (segunda a domingo) com algum cuidado com a despensa; a semana atual conta se já tiver algo
+function sequenciaSemanas() {
+  const semanaDe = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x.getTime(); };
+  const semanas = new Set((state.atividades || []).map((a) => semanaDe(a.em)));
+  let atual = semanaDe(new Date());
+  if (!semanas.has(atual)) atual -= 7 * 864e5;
+  let n = 0;
+  while (semanas.has(atual)) { n++; atual -= 7 * 864e5; }
+  return n;
+}
+function conquistas() {
+  const at = state.atividades || [];
+  const compras = at.filter((a) => a.tipo === "compra").length;
+  const vencidos = state.itens.reduce((s, i) => s + (i.lotes || []).filter((l) => l.validade && daysUntil(l.validade) < 0).length, 0);
+  const desp = state.itens.filter((i) => tipoDe(i) === "despensa" && i.conferido);
+  const reservaOk = desp.length >= 5 && desp.every((i) => num(i.estoque) >= metaDe(i));
+  const economia = at.filter((a) => a.tipo !== "casa").reduce((s, a) => s + num(a.economia), 0);
+  return [
+    ["🧺", "Despensa montada", "Cadastrou 20 itens", state.itens.length >= 20],
+    ["🧾", "Compradora organizada", "Lançou 10 compras", compras >= 10],
+    ["📒", "Contadora oficial", "Lançou 50 compras", compras >= 50],
+    ["🍱", "Chef das marmitas", "Tem 10 porções prontas no freezer", state.prontos.reduce((s, p) => s + num(p.porcoes), 0) >= 10],
+    ["👩‍🍳", "Mão na massa", "Fez 5 receitas", at.filter((a) => /^Fez a receita/.test(a.texto || "")).length >= 5],
+    ["🛡️", "Reserva completa", "Todos os itens de despensa na meta", reservaOk],
+    ["✨", "Nada vencido", "Nenhum lote vencido no estoque", state.itens.length > 0 && vencidos === 0],
+    ["💸", "Caçadora de promoção", "Economizou R$ 50 abaixo do preço-alvo", economia >= 50],
+    ["🔥", "Um mês no ritmo", "4 semanas seguidas cuidando da despensa", sequenciaSemanas() >= 4],
+    ["🏠", "Fim de semana caseiro", "3 refeições em casa num mesmo fim de semana", (() => {
+      const fds = {};
+      for (const a of at.filter((x) => x.tipo === "casa")) {
+        const d = new Date(a.em);
+        if (d.getDay() !== 0 && d.getDay() !== 6) continue;
+        const sab = new Date(d); sab.setDate(d.getDate() - (d.getDay() === 0 ? 1 : 0));
+        const k = sab.toISOString().slice(0, 10);
+        fds[k] = (fds[k] || 0) + 1;
+      }
+      return Object.values(fds).some((n) => n >= 3);
+    })()],
+    ["🥇", "Adeus, delivery", "20 refeições em casa", at.filter((a) => a.tipo === "casa").length >= 20]
+  ];
+}
+function renderPainel() {
+  const dias = state.periodo || 30;
+  const agora = Date.now(), ini = agora - dias * 864e5, iniAnt = ini - dias * 864e5;
+  const at = (state.atividades || []).map((a) => ({ ...a, t: Date.parse(a.em) }));
+  const doPer = at.filter((a) => a.t >= ini), doAnt = at.filter((a) => a.t >= iniAnt && a.t < ini);
+  const compras = (arr) => arr.filter((a) => a.tipo === "compra");
+  const gasto = (arr) => compras(arr).reduce((s, a) => s + num(a.valor), 0);
+  const g = gasto(doPer), gAnt = gasto(doAnt);
+  const variacao = gAnt > 0 ? Math.round(((g - gAnt) / gAnt) * 100) : null;
+  const economia = doPer.filter((a) => a.tipo !== "casa").reduce((s, a) => s + num(a.economia), 0);
+  const semDelivery = doPer.filter((a) => a.tipo === "casa");
+  const primeiro = at.length ? Math.min(...at.map((a) => a.t)) : agora;
+  const diasDeDados = Math.max(1, Math.round((agora - primeiro) / 864e5));
+
+  const porCat = {}, porItem = {};
+  for (const a of compras(doPer)) {
+    const it = itemById(a.itemId);
+    const cat = it?.categoria || "Outros", nome = it?.nome || "Item removido";
+    porCat[cat] = (porCat[cat] || 0) + num(a.valor);
+    const x = (porItem[nome] ||= { valor: 0, qtd: 0, un: it?.unidade || "" });
+    x.valor += num(a.valor);
+    x.qtd += num(a.qtd);
+  }
+  const cats = Object.entries(porCat).sort((a, b) => b[1] - a[1]);
+  const maxCat = cats[0]?.[1] || 1;
+  const topValor = Object.entries(porItem).sort((a, b) => b[1].valor - a[1].valor).slice(0, 5);
+  const topQtd = Object.entries(porItem).sort((a, b) => b[1].qtd - a[1].qtd).slice(0, 5);
+
+  // vai acabar em breve, pelo consumo por semana cadastrado no item
+  const acabando = state.itens
+    .filter((i) => tipoDe(i) === "despensa" && i.conferido && num(i.consumoSemanal) > 0 && num(i.estoque) > 0)
+    .map((i) => ({ i, d: Math.round((num(i.estoque) / num(i.consumoSemanal)) * 7) }))
+    .filter((x) => x.d <= 14).sort((a, b) => a.d - b.d).slice(0, 8);
+  // consumo real x cadastrado (com 8 semanas de compras)
+  const sugestoes = [];
+  if (diasDeDados >= 56) {
+    const janela = agora - 56 * 864e5;
+    for (const it of state.itens) {
+      const q = compras(at).filter((a) => a.itemId === it.id && a.t >= janela).reduce((s, a) => s + num(a.qtd), 0);
+      const real = round2(q / 8), conf = num(it.consumoSemanal);
+      if (real > 0 && (conf === 0 || Math.abs(real - conf) / conf > 0.3)) sugestoes.push({ it, real, conf });
+    }
+  }
+  // preços que subiram: último registro mais de 10% acima da mediana dos anteriores
+  const subiram = [], porItemPreco = {};
+  for (const h of [...state.historico].reverse()) if (h.precoBase) (porItemPreco[h.itemId] ||= []).push(h);
+  for (const arr of Object.values(porItemPreco)) {
+    if (arr.length < 3) continue;
+    const ult = arr[arr.length - 1];
+    const ant = arr.slice(0, -1).map((h) => h.precoBase).sort((a, b) => a - b);
+    const med = ant[Math.floor(ant.length / 2)];
+    if (ult.precoBase > med * 1.1) subiram.push({ nome: ult.nome, de: med, para: ult.precoBase, base: ult.base });
+  }
+  const vencidos = state.itens.flatMap((i) => (i.lotes || []).filter((l) => l.validade && daysUntil(l.validade) < 0).map((l) => `${i.nome} (${fmtDate(l.validade)})`));
+  const saude = saudeDespensa(), seq = sequenciaSemanas(), cq = conquistas();
+  const ganhas = cq.filter((c) => c[3]).length;
+  const corSaude = saude >= 70 ? "var(--moss-600)" : saude >= 40 ? "var(--amber-600)" : "var(--terra-600)";
+
+  return `
+    <div class="cards">
+      <div class="card stack-sm"><span class="muted small">Saúde da despensa</span>
+        <div class="row"><span class="qty" style="font-size:28px">${saude === null ? "—" : saude + "%"}</span><span class="muted small">dos itens abastecidos</span></div>
+        ${saude !== null ? barra(saude, corSaude) : ""}</div>
+      <div class="card stack-sm"><span class="muted small">Sequência</span>
+        <div class="row"><span class="qty" style="font-size:28px">${seq} ${seq >= 3 ? "🔥" : ""}</span><span class="muted small">semana(s) seguidas cuidando da despensa</span></div></div>
+      <div class="card stack-sm"><span class="muted small">Economia no período</span>
+        <div class="row"><span class="qty" style="font-size:28px">${esc(brl(economia))}</span><span class="muted small">abaixo do preço-alvo</span></div>
+        <div class="muted small">🏠 ${semDelivery.length} refeição(ões) em casa · ~${esc(brl(semDelivery.reduce((s, a) => s + num(a.economia), 0)))} sem delivery</div></div>
+    </div>
+
+    <div class="section-title"><h2>Análise</h2><div class="seg">${PERIODOS.map(([d, l]) => `<button type="button" class="seg-btn ${dias === d ? "active" : ""}" data-act="periodo" data-v="${d}">${l}</button>`).join("")}</div></div>
+    ${diasDeDados < dias ? `<div class="note" style="margin-bottom:12px">Ainda há só ${diasDeDados} dia(s) de registros: a análise fica mais certeira com o tempo. O inventário não entra nos gastos.</div>` : ""}
+    <div class="cards">
+      <div class="card"><h3>Gasto</h3><div class="qty" style="font-size:24px">${esc(brl(g))}</div>
+        <div class="muted small">${variacao === null ? "Sem período anterior para comparar" : `${variacao > 0 ? "▲" : variacao < 0 ? "▼" : "="} ${Math.abs(variacao)}% vs período anterior (${esc(brl(gAnt))})`}</div>
+        <div class="muted tiny">${compras(doPer).length} compra(s) · média por mês ${esc(brl(g / (dias / 30)))}</div></div>
+      <div class="card"><h3>Por categoria</h3>${cats.length ? cats.map(([c, v]) => `<div class="small" style="margin-top:6px"><div class="row-between"><span>${esc(c)}</span><span>${esc(brl(v))}</span></div>${barra((v / maxCat) * 100)}</div>`).join("") : `<p class="muted small">Sem compras com preço no período.</p>`}</div>
+      <div class="card"><h3>Onde vai o dinheiro</h3>${topValor.length ? topValor.map(([n, x]) => `<div class="list-row small"><span>${esc(n)}</span><span>${esc(brl(x.valor))}</span></div>`).join("") : `<p class="muted small">—</p>`}</div>
+      <div class="card"><h3>Mais comprados</h3>${topQtd.length ? topQtd.map(([n, x]) => `<div class="list-row small"><span>${esc(n)}</span><span>${fmtNum(x.qtd)} ${esc(x.un)}</span></div>`).join("") : `<p class="muted small">—</p>`}</div>
+    </div>
+
+    <div class="section-title"><h2>Atenção</h2></div>
+    <div class="cards">
+      <div class="card"><h3>Acaba nas próximas 2 semanas</h3>${acabando.length ? acabando.map((x) => `<div class="list-row small"><span>${esc(x.i.nome)}</span><span class="${x.d <= 5 ? "danger-text" : "muted"}">~${x.d} dia(s)</span></div>`).join("") : `<p class="muted small">Nada, pelo consumo cadastrado. 👌</p>`}</div>
+      <div class="card"><h3>Vencidos no estoque</h3>${vencidos.length ? vencidos.slice(0, 10).map((v) => `<div class="small danger-text">${esc(v)}</div>`).join("") : `<p class="muted small">Nenhum. ✨</p>`}</div>
+      <div class="card"><h3>Preços que subiram</h3>${subiram.length ? subiram.slice(0, 6).map((x) => `<div class="list-row small"><span>${esc(x.nome)}</span><span>${esc(fmtBase(x.de, x.base))} → <span class="danger-text">${esc(fmtBase(x.para, x.base))}</span></span></div>`).join("") : `<p class="muted small">Nada fora do normal.</p>`}</div>
+      <div class="card"><h3>Ajustar consumo?</h3>${diasDeDados < 56 ? `<p class="muted small">Com 8 semanas de compras, o app compara o consumo real com o cadastrado e sugere ajustes.</p>`
+        : sugestoes.length ? sugestoes.slice(0, 6).map((x) => `<div class="list-row small"><span>${esc(x.it.nome)}: real ~${fmtNum(x.real)}/sem (cadastrado ${fmtNum(x.conf)})</span><button type="button" class="btn btn-outline btn-sm" data-act="usar-consumo" data-id="${esc(x.it.id)}" data-v="${x.real}">Usar ${fmtNum(x.real)}</button></div>`).join("")
+        : `<p class="muted small">O consumo cadastrado bate com o real. 👏</p>`}</div>
+    </div>
+
+    <div class="section-title"><h2>Conquistas</h2><span class="muted small">${ganhas} de ${cq.length}</span></div>
+    <div class="cards">${cq.map(([ic, t, d, ok]) => `<div class="card" style="${ok ? "" : "opacity:.45"}"><div class="row"><span style="font-size:26px">${ic}</span><div><div class="strong">${esc(t)}</div><div class="muted tiny">${esc(d)}</div></div></div>${ok ? '<span class="pill pill-ok" style="margin-top:6px">Conquistada</span>' : ""}</div>`).join("")}</div>`;
+}
+
+// ---------------------------------------------------------------- HISTÓRICO
+function renderHistorico() {
+  const q = norm(state.busca);
+  const lista = (state.atividades || []).filter((a) => !q || norm(`${a.texto} ${a.por}`).includes(q));
+  const porDia = {};
+  for (const a of lista) (porDia[String(a.em).slice(0, 10)] ||= []).push(a);
+  return `<div class="section-title"><h2>Histórico</h2><span class="muted small">Últimos ${lista.length} registros</span></div>
+    <div class="filters"><input type="search" data-input="busca" placeholder="Buscar (ex.: requeijão) para ver se já lançou…" value="${esc(state.busca)}" /></div>
+    ${Object.entries(porDia).map(([dia, arr]) => `<div class="cat-head">${esc(fmtDate(dia))}</div><div class="card">
+      ${arr.map((a) => `<div class="list-row"><div><div>${esc(a.texto)}</div><div class="muted tiny">${esc(a.por || "")} · ${esc(fmtDateTime(a.em))}</div></div>
+        <div class="row">${(a.tipo === "compra" || a.tipo === "inventario") && a.itemId ? `<button type="button" class="btn btn-outline btn-sm" data-act="ativ-desfazer" data-id="${esc(a.id)}">Desfazer</button>` : ""}
+        <button type="button" class="btn btn-ghost btn-sm" data-act="ativ-del" data-id="${esc(a.id)}" aria-label="Excluir registro">×</button></div></div>`).join("")}
+    </div>`).join("") || `<div class="card empty">Nada registrado ainda.</div>`}
+    <p class="muted tiny">"Desfazer" tira do estoque o lote daquela compra (e o preço registrado junto). O × só apaga a linha do histórico.</p>`;
+}
+async function desfazerCompra(ativId) {
+  const a = (state.atividades || []).find((x) => x.id === ativId);
+  if (!a || !confirm(`Desfazer "${a.texto}"? Isso tira do estoque o que foi lançado nessa compra.`)) return;
+  try {
+    if (itemById(a.itemId)) {
+      await S().transact(P(), "itens", a.itemId, (it) => {
+        const lotes = it.lotes || [];
+        let tirar = num(a.qtd);
+        let novos = lotes;
+        if (a.loteId && lotes.some((l) => l.id === a.loteId)) {
+          tirar = num(lotes.find((l) => l.id === a.loteId).qtd);
+          novos = lotes.filter((l) => l.id !== a.loteId);
+        } else {
+          novos = consumirLotes(lotes, tirar); // compra antiga, sem id de lote: tira a quantidade
+        }
+        const total = round2(novos.reduce((s, l) => s + num(l.qtd), 0));
+        const out = { ...it, lotes: novos, estoque: tipoDe(it) === "recorrente" ? total : round2(Math.max(0, num(it.estoque) - tirar)), ...carimbo() };
+        if (tipoDe(it) === "recorrente" && total <= 0) out.estado = "acabou";
+        return out;
+      });
+    }
+    if (a.precoId) { try { await S().remove(P(), "historico_precos", a.precoId); } catch {} }
+    await S().remove(P(), "atividades", a.id);
+    toast("Compra desfeita.");
+  } catch (e) { reportErr(e); }
 }
 
 // ---------------------------------------------------------------- GUIA
@@ -930,9 +1155,13 @@ async function setEstado(id, estado) {
 }
 
 // delta > 0 = comprei; delta < 0 = usei (FIFO). Usa transação para não perder edições simultâneas.
-async function ajustarEstoque(id, delta, validadeISO, marca = "", tamanho = "") {
+async function ajustarEstoque(id, delta, validadeISO, marca = "", tamanho = "", opts = {}) {
   const nomeIt = itemById(id)?.nome || "Item";
-  registrar(delta > 0 ? `Comprou ${fmtNum(delta)} ${nomeIt}${marca ? " (" + marca + ")" : ""}` : `Usou ${fmtNum(-delta)} ${nomeIt}`);
+  const loteId = randomCode(10);
+  if (!opts.semRegistro) {
+    if (delta > 0) registrar(`Comprou ${fmtNum(delta)} ${nomeIt}${marca ? " (" + marca + ")" : ""}`, { tipo: "compra", itemId: id, qtd: delta, loteId });
+    else registrar(`Usou ${fmtNum(-delta)} ${nomeIt}`, { tipo: "uso", itemId: id, qtd: -delta });
+  }
   try {
     await S().transact(P(), "itens", id, (it) => {
       if (tipoDe(it) === "recorrente") {
@@ -940,7 +1169,7 @@ async function ajustarEstoque(id, delta, validadeISO, marca = "", tamanho = "") 
         const tinha = (it.lotes || []).reduce((s, l) => s + num(l.qtd), 0);
         if (delta > 0) {
           const val = validadeISO || (num(it.validadeDias) > 0 ? addDaysISO(num(it.validadeDias)) : "");
-          it.lotes = [...(it.lotes || []), { qtd: delta, validade: val, marca: clamp(marca, 40), tamanho: clamp(tamanho, 20) }];
+          it.lotes = [...(it.lotes || []), { id: loteId, qtd: delta, validade: val, marca: clamp(marca, 40), tamanho: clamp(tamanho, 20) }];
           Object.assign(it, { estado: "tem", naLista: false });
         } else if (tinha > 0) {
           it.lotes = consumirLotes(it.lotes, Math.min(tinha, -delta));
@@ -952,7 +1181,7 @@ async function ajustarEstoque(id, delta, validadeISO, marca = "", tamanho = "") 
       const atual = num(it.estoque);
       if (delta > 0) {
         const val = validadeISO || (num(it.validadeDias) > 0 ? addDaysISO(num(it.validadeDias)) : "");
-        it.lotes = [...(it.lotes || []), { qtd: delta, validade: val, marca: clamp(marca, 40), tamanho: clamp(tamanho, 20) }];
+        it.lotes = [...(it.lotes || []), { id: loteId, qtd: delta, validade: val, marca: clamp(marca, 40), tamanho: clamp(tamanho, 20) }];
         it.estoque = round2(atual + delta);
         it.naLista = false;
       } else {
@@ -963,6 +1192,7 @@ async function ajustarEstoque(id, delta, validadeISO, marca = "", tamanho = "") 
       it.conferido = true;
       return { ...it, ...carimbo() };
     });
+    return loteId;
   } catch (e) { reportErr(e); }
 }
 
@@ -1257,6 +1487,48 @@ async function saveReceita(form) {
     toast("Receita salva.");
   } catch (e) { reportErr(e); }
 }
+function openReceitasBase() {
+  const ja = new Set(state.receitas.map((r) => r.receitaBaseId).filter(Boolean));
+  const grupos = {};
+  for (const r of RECEITAS_BASE) (grupos[r.grupo] ||= []).push(r);
+  openModal(`${modalHead("Receitas prontas")}
+    <p class="muted small">Escolha as que vocês fazem. Os ingredientes que ainda não estão na despensa entram como itens novos (em "Conferir estoque"). Depois dá para editar quantidades e modo de preparo.</p>
+    <form id="receitasBaseForm" class="stack">
+      ${Object.entries(grupos).map(([g, arr]) => `<fieldset><legend>${esc(g)}</legend>${arr.map((r) => `<label class="check"><input type="checkbox" value="${esc(r.id)}" ${ja.has(r.id) ? "disabled checked" : ""} />
+        <span>${esc(r.nome)} <span class="muted tiny">${r.rendimento ? `· rende ${r.rendimento} porç. de ${esc(r.pesoPorcao)}` : "· para comer na hora"}${ja.has(r.id) ? " · já adicionada" : ""}</span></span></label>`).join("")}</fieldset>`).join("")}
+      <div class="modal-foot"><span></span><button type="submit" class="btn btn-primary">Adicionar selecionadas</button></div>
+    </form>`);
+}
+async function saveReceitasBase(form) {
+  const ids = $$("input[type=checkbox]:checked:not(:disabled)", form).map((c) => c.value);
+  try {
+    for (const rid of ids) {
+      const rb = RECEITAS_BASE.find((x) => x.id === rid);
+      if (!rb) continue;
+      const ingredientes = [];
+      for (const [catId, qtd] of rb.ingredientes) {
+        const c = CATALOGO.find((x) => x.id === catId);
+        // usa o item da casa: pelo catálogo ou por nome (ex.: "Queijo Mussarela Fatiado" serve para "Mussarela fatiada")
+        const opcional = new Set(["cremoso", "congelado", "congelada", "seco", "branco", "lata", "po", "fresco", "pronto", "pronta"]);
+        const pref = (w) => w.slice(0, 5);
+        const tc = c ? tokens(c.nome.replace(/\(.*?\)/g, "")).filter((t) => !opcional.has(t)) : [];
+        let it = state.itens.find((i) => i.catalogoId === catId)
+          || (tc.length ? state.itens.find((i) => { const ti = tokens(i.nome).map(pref); return tc.every((t) => ti.includes(pref(t))); }) : null);
+        if (!it && c) {
+          const novoId = await S().add(P(), "itens", novoItem({ ...c, catalogoId: c.id, dica: c.dica, locais: ["Mercado"] }));
+          it = { id: novoId, nome: c.nome };
+          state.itens.push({ ...novoItem({ ...c, catalogoId: c.id }), id: novoId }); // evita duplicar na mesma importação
+        }
+        if (it) ingredientes.push({ itemId: it.id, nome: it.nome, qtd });
+      }
+      await S().add(P(), "receitas", { nome: rb.nome, rendimento: rb.rendimento, pesoPorcao: rb.pesoPorcao, validadeDias: rb.validadeDias,
+        ingredientes, preparo: rb.preparo, receitaBaseId: rb.id, criadoEm: nowISO(), ...carimbo() });
+    }
+    state._modalSujo = false;
+    closeModal();
+    toast(`${ids.length} receita(s) adicionada(s).`);
+  } catch (e) { reportErr(e); }
+}
 function openFizModal(id) {
   const r = state.receitas.find((x) => x.id === id);
   if (!r) return;
@@ -1300,6 +1572,7 @@ function openNotaModal() {
   <div class="stack">
     <p class="muted small">Digite ou cole uma linha por produto: <code>nome | quantidade | preço de 1 unidade | validade (opcional)</code> — o R$/kg ou R$/L sai do tamanho de embalagem cadastrado no item. Ex.: <code>Atum sólido | 4 | 7,39 | 2027-08-15</code>.<br><strong>Lista de outra IA:</strong> uma linha por produto, como "Requeijão Catupiry 200g: 3 unidades | Validade: 03/03/2027 | Preço: R$ 6,89/un.".<br><strong>Nota de loja física:</strong> aponte a câmera do celular para o QR Code da nota, abra a página da Fazenda, selecione todo o texto, copie e cole aqui. O app reconhece os itens sozinho.</p>
     <div class="grid-2"><div><label class="label">Mercado</label><input id="nMercado" maxlength="40" placeholder="Ex.: Carrefour Brooklin" /></div><div><label class="label">Data</label><input id="nData" type="date" value="${esc(todayISO())}" /></div></div>
+    <label class="check"><input type="checkbox" id="nInventario" /> <span>É inventário (o que já tinha em casa): não conta como gasto nem consumo no Painel</span></label>
     <textarea id="nTexto" rows="5" maxlength="20000" placeholder="Leite UHT integral | 12 | 4,79"></textarea>
     <button type="button" class="btn btn-outline" data-act="nota-parse">Conferir linhas</button>
     <div id="notaPreview" class="stack-sm"></div>
@@ -1389,6 +1662,7 @@ function parseNota() {
   $("#notaPreview").innerHTML = rows.length ? `
     ${rows.map((r) => `<div class="card nota-row" style="padding:10px">
       <div class="muted tiny">${esc(r.original)}</div>
+      ${r.itemId && (state.atividades || []).some((a) => a.tipo === "compra" && a.itemId === r.itemId && daysUntil(String(a.em).slice(0, 10)) >= -1) ? `<div class="note" style="margin-top:4px">Já tem compra deste item lançada hoje ou ontem — veja o Histórico para não duplicar.</div>` : ""}
       <div class="grid-2" style="margin-top:6px">
         <div><label class="label">Nome do item</label><input class="n-nome" maxlength="80" value="${esc(r.nome)}" /></div>
         <div><label class="label">Marca (vai para o lote)</label><input class="n-marca" maxlength="40" value="${esc(r.marca)}" /></div>
@@ -1429,9 +1703,17 @@ async function saveNota() {
         const dias = val ? Math.max(1, daysUntil(val)) : 30; // validade do rótulo define se é despensa (>= 60 dias) ou recorrente
         itemId = igual ? igual.id : await S().add(P(), "itens", novoItem({ nome, conferido: true, validadeDias: dias, ...(tam || {}) }));
       }
-      if (qtd > 0) await ajustarEstoque(itemId, qtd, val || undefined, marca, tam ? `${fmtNum(tam.embQtd)} ${tam.embMedida}` : "");
+      const loteId = qtd > 0 ? await ajustarEstoque(itemId, qtd, val || undefined, marca, tam ? `${fmtNum(tam.embQtd)} ${tam.embMedida}` : "", { semRegistro: true }) : null;
       const itx = itemById(itemId) || { id: itemId, nome };
-      if (preco > 0) await S().add(P(), "historico_precos", registroPreco(itx, preco, { mercado, data, origem: "nota", marca, ...(tam || {}) }));
+      const reg = preco > 0 ? registroPreco(itx, preco, { mercado, data, origem: "nota", marca, ...(tam || {}) }) : null;
+      const precoId = reg ? await S().add(P(), "historico_precos", reg) : null;
+      const inventario = $("#nInventario")?.checked;
+      // economia = quanto ficou abaixo do preço-alvo (R$/kg, R$/L ou R$/unid) nessa compra
+      const alvo = num(itx.precoAlvo, 0);
+      const qtdBase = reg ? num(reg.embQtd, 1) * (FATOR[reg.embMedida] ?? 1) * qtd : 0;
+      const economia = reg && alvo > 0 && reg.precoBase && reg.precoBase < alvo ? round2((alvo - reg.precoBase) * qtdBase) : 0;
+      registrar(`${inventario ? "Inventário" : "Comprou"} ${fmtNum(qtd)} ${itx.nome || nome}${marca ? " (" + marca + ")" : ""}${preco > 0 ? " · " + brl(preco) : ""}${val ? " · val. " + fmtDate(val) : ""}`,
+        { tipo: inventario ? "inventario" : "compra", itemId, qtd, loteId: loteId || null, precoId: precoId || null, valor: round2(preco * qtd), economia });
       n++;
     }
     closeModal();
@@ -1497,6 +1779,7 @@ function openSettings() {
       <div><label class="label">Cidade / UF</label><input id="sCidade" maxlength="40" value="${esc(p.perfil?.cidade_uf)}" /></div>
       <div><label class="label">CEP (para o agente)</label><input id="sCep" maxlength="9" value="${esc(p.perfil?.cep)}" /></div>
     </div>
+    <div><label class="label">Quanto custa, em média, um delivery para vocês (R$)</label><input id="sDelivery" type="number" min="0" step="1" value="${esc(p.deliveryMedio ?? 60)}" /><p class="muted tiny">Usado para mostrar quanto vocês economizam comendo em casa.</p></div>
     <div><label class="label">Reserva padrão da casa</label><select id="sMeta">
       ${[[0, "Sem reserva (só repor o que acabar)"], [2, "2 semanas"], [4, "1 mês"], [8, "2 meses"], [12, "3 meses"], [26, "6 meses"]].map(([v, l]) => opt(v, l, num(p.metaPadraoSemanas, 12) === v)).join("")}
     </select><p class="muted tiny">Vale para todos os itens de despensa que usam o padrão da casa.</p></div>
@@ -1550,7 +1833,8 @@ async function saveSettings() {
     await S().updatePantry(P(), {
       nome: clamp(fval("sNome"), 40) || state.pantry.nome,
       perfil: { bairro: clamp(fval("sBairro"), 40), cidade_uf: clamp(fval("sCidade"), 40), cep: clamp(fval("sCep"), 9) },
-      metaPadraoSemanas: num(fval("sMeta"), 12)
+      metaPadraoSemanas: num(fval("sMeta"), 12),
+      deliveryMedio: Math.max(0, num(fval("sDelivery"), 60))
     });
     closeModal();
     toast("Ajustes salvos.");
@@ -1854,6 +2138,14 @@ document.addEventListener("click", async (ev) => {
     case "rotulo-del": try { await S().remove(P(), "guia_rotulos", id); } catch (e) { reportErr(e); } return;
     case "settings": return openSettings();
     case "invite": return makeInvite();
+    case "ativ-desfazer": return desfazerCompra(id);
+    case "periodo": state.periodo = num(v, 30); return renderTab();
+    case "receitas-base": return openReceitasBase();
+    case "comemos-em-casa": return comemosEmCasa();
+    case "usar-consumo": try { await S().update(P(), "itens", id, { consumoSemanal: num(v), ...carimbo() }); toast("Consumo atualizado."); } catch (e) { reportErr(e); } return;
+    case "ativ-del":
+      if (confirm("Apagar só esta linha do histórico? (o estoque não muda)")) { try { await S().remove(P(), "atividades", id); } catch (e) { reportErr(e); } }
+      return;
     case "notif-ativar": return ativarNotificacoes();
     case "local-del": return delLocal(num(v));
     case "cat-del": return delCategoria(num(v));
@@ -1894,6 +2186,7 @@ document.addEventListener("submit", (ev) => {
     agentForm: () => saveAgent(),
     localForm: () => saveLocal(),
     catForm: () => saveCategoria(),
+    receitasBaseForm: () => saveReceitasBase(f),
     monitorForm: () => saveMonitor()
   };
   modalHandlers[f.id]?.();
@@ -1914,7 +2207,7 @@ document.addEventListener("input", (ev) => {
   if (ev.target.dataset.input === "busca") {
     state.busca = ev.target.value;
     const pos = ev.target.selectionStart;
-    $("#tabContent").innerHTML = (state.tab === "guia" ? renderGuia : renderEstoque)();
+    $("#tabContent").innerHTML = ({ guia: renderGuia, historico: renderHistorico }[state.tab] || renderEstoque)();
     const box = $("[data-input=busca]");
     if (box) { box.focus(); box.setSelectionRange(pos, pos); }
   }

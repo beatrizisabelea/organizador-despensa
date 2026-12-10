@@ -174,3 +174,63 @@ export const EMB = {
   "sabao-roupa": [3, "L"], "agua-sanitaria": [1, "L"], "pastilha-lava-loucas": [1, "unid"], "esponja": [1, "unid"], "papel-higienico": [1, "unid"],
   "racao-gato": [1, "kg"], "areia-gato": [1, "kg"]
 };
+
+// Itens extras usados pelas receitas base
+CATALOGO.push(
+  { id: "massa-lasanha", nome: "Massa de lasanha", categoria: "Grãos & Massas", armazenamento: "ambiente", validadeDias: 540, unidade: "pct", consumoSemanal: 0.1, emb: [500, "g"], aberto: "Feche bem o pacote.", congela: "nao", dica: "A massa pré-cozida vai direto ao forno." },
+  { id: "milho-pipoca", nome: "Milho de pipoca", categoria: "Grãos & Massas", armazenamento: "ambiente", validadeDias: 365, unidade: "pct", consumoSemanal: 0.1, emb: [500, "g"], aberto: "Pote fechado.", congela: "nao", dica: "" },
+  { id: "tempero-pipoca", nome: "Tempero para pipoca", categoria: "Óleos & Temperos", armazenamento: "ambiente", validadeDias: 365, unidade: "unid", consumoSemanal: 0.5, emb: [5, "g"], aberto: "", congela: "nao", dica: "Cada sabor pode ser um lote (marca: \"Sazon churrasco\")." }
+);
+
+// Receitas base. Ingredientes: [id do catálogo, quantidade na unidade do item].
+// rendimento > 0 = vira porções em Prontos ao marcar "Fiz".
+export const RECEITAS_BASE = [
+  { id: "onigiri", grupo: "Do dia a dia", nome: "Onigiri de preguiçoso (atum ou salmão)", rendimento: 0, pesoPorcao: "", validadeDias: 1,
+    ingredientes: [["arroz-japones", 0.3], ["atum-lata", 1], ["alga-nori", 0.3], ["shoyu", 0.02], ["gergelim", 0.1], ["vinagre-arroz", 0.03], ["maionese", 0.05]],
+    preparo: "Cozinhe o arroz japonês e tempere com o vinagre de arroz. Misture o atum escorrido (ou 150 g de salmão cozido e desfiado) com maionese e shoyu. Forre um pote com filme, faça uma camada de arroz, o recheio e mais arroz; aperte, corte em quadrados e envolva com a alga. Finalize com gergelim. Para trocar por salmão, edite o ingrediente." },
+  { id: "lasanha", grupo: "Do dia a dia", nome: "Lasanha de carne moída", rendimento: 6, pesoPorcao: "300 g", validadeDias: 90,
+    ingredientes: [["massa-lasanha", 1], ["patinho-moido", 0.5], ["molho-tomate", 2], ["peito-peru", 1], ["mussarela-fatiada", 2], ["cebola", 0.15], ["alho", 0.3]],
+    preparo: "Refogue cebola e alho, junte a carne moída até dourar e acrescente o molho (ou extrato/passata com um pouco de água). Monte em camadas: molho, massa, presunto, queijo, repita e termine com molho e queijo. Forno a 200 °C coberto com papel-alumínio por 30 min e mais 10 min sem. Para congelar, porcione depois de frio." },
+  { id: "escondidinho", grupo: "Do dia a dia", nome: "Escondidinho de carne", rendimento: 6, pesoPorcao: "300 g", validadeDias: 90,
+    ingredientes: [["mandioca-congelada", 1], ["patinho-moido", 0.5], ["requeijao", 1], ["mussarela-fatiada", 1], ["manteiga", 0.1], ["leite-uht", 0.2], ["cebola", 0.15], ["alho", 0.3]],
+    preparo: "Cozinhe a mandioca até desmanchar e amasse com manteiga e leite até virar purê. Refogue cebola, alho e a carne moída. Em um refratário: carne, uma camada de requeijão, o purê por cima e a mussarela. Forno a 200 °C até gratinar (uns 20 min)." },
+  { id: "fradinho", grupo: "Nordestinas", nome: "Feijão fradinho com farofa de cuscuz", rendimento: 4, pesoPorcao: "250 g", validadeDias: 90,
+    ingredientes: [["feijao-fradinho", 1], ["flocao", 0.4], ["manteiga", 0.1], ["ovos", 2], ["cebola", 0.15], ["alho", 0.3]],
+    preparo: "Cozinhe o fradinho na pressão por uns 10 min (sem deixar desmanchar) e tempere com cebola e alho refogados. Farofa: derreta a manteiga, refogue cebola, junte os ovos mexidos e o flocão, mexendo até ficar soltinho. Congele o feijão em porções; a farofa é melhor feita na hora." },
+  { id: "cuscuz-recheado", grupo: "Nordestinas", nome: "Cuscuz recheado com ovo e carne", rendimento: 0, pesoPorcao: "", validadeDias: 1,
+    ingredientes: [["flocao", 0.5], ["ovos", 3], ["patinho-moido", 0.2], ["manteiga", 0.05], ["sal", 0.005]],
+    preparo: "Hidrate o flocão com água e sal por 10 min e cozinhe na cuscuzeira por uns 10 min. Enquanto isso, refogue a carne moída e faça ovos mexidos. Abra o cuscuz quente, passe manteiga e recheie." },
+  { id: "bolonhesa", grupo: "Rápidas pós-plantão", nome: "Macarrão à bolonhesa", rendimento: 4, pesoPorcao: "350 g", validadeDias: 90,
+    ingredientes: [["macarrao", 1], ["patinho-moido", 0.5], ["molho-tomate", 1], ["cebola", 0.15], ["alho", 0.3], ["parmesao", 0.3]],
+    preparo: "Refogue cebola e alho, doure a carne moída e junte o molho; deixe apurar 10 min. Cozinhe o macarrão al dente, misture e finalize com parmesão. O molho sozinho congela muito bem em porções." },
+  { id: "frango-airfryer", grupo: "Rápidas pós-plantão", nome: "Frango com legumes na air fryer", rendimento: 0, pesoPorcao: "", validadeDias: 1,
+    ingredientes: [["sobrecoxa", 0.6], ["brocolis", 1], ["cenoura-baby", 1], ["azeite", 0.05], ["alho", 0.3]],
+    preparo: "Tempere a sobrecoxa com alho, sal e azeite. Na travessa da air fryer, junte os legumes congelados, um fio de azeite e tempero. Air fryer a 200 °C por uns 25 min, mexendo na metade, até o frango dourar e ficar bem cozido por dentro." },
+  { id: "omelete", grupo: "Rápidas pós-plantão", nome: "Omelete de queijo e peito de peru", rendimento: 0, pesoPorcao: "", validadeDias: 1,
+    ingredientes: [["ovos", 3], ["mussarela-fatiada", 0.3], ["peito-peru", 0.3], ["leite-uht", 0.03]],
+    preparo: "Bata os ovos com um pouco de leite e sal. Despeje na frigideira untada em fogo médio, coloque queijo e peito de peru, dobre ao meio quando firmar." },
+  { id: "hamburguer", grupo: "Fim de semana", nome: "Hambúrguer no grill", rendimento: 0, pesoPorcao: "", validadeDias: 1,
+    ingredientes: [["hamburguer", 2], ["pao-hamburguer", 0.5], ["mussarela-fatiada", 0.3], ["maionese", 0.03]],
+    preparo: "Grelhe os hambúrgueres no grill que escorre a gordura, coloque o queijo no final para derreter, aqueça os pães e monte com o molho que preferir." },
+  { id: "pipoca", grupo: "Fim de semana", nome: "Pipoca temperada", rendimento: 0, pesoPorcao: "", validadeDias: 1,
+    ingredientes: [["milho-pipoca", 0.2], ["manteiga", 0.05], ["tempero-pipoca", 1]],
+    preparo: "Estoure o milho com um fio de óleo ou manteiga em panela tampada, sacudindo de vez em quando. Ainda quente, espalhe o tempero do sabor do dia." },
+  { id: "cubo-carne", grupo: "Marmitas da semana: proteína", nome: "Cubos de carne moída refogada", rendimento: 10, pesoPorcao: "100 g", validadeDias: 90,
+    ingredientes: [["patinho-moido", 1], ["cebola", 0.2], ["alho", 0.5], ["extrato-tomate", 1]],
+    preparo: "Refogue cebola e alho, doure a carne em fogo alto (em partes, para não cozinhar no vapor), junte o extrato e um pouco de água. Esfrie rápido, porcione em forminhas de 100 g, congele e depois passe os cubos para um saco zip." },
+  { id: "cubo-frango", grupo: "Marmitas da semana: proteína", nome: "Cubos de frango desfiado", rendimento: 10, pesoPorcao: "100 g", validadeDias: 90,
+    ingredientes: [["sobrecoxa", 1], ["cebola", 0.2], ["alho", 0.5], ["extrato-tomate", 1]],
+    preparo: "Cozinhe a sobrecoxa na pressão com água e sal por uns 15 min, desfie e refogue com cebola, alho e extrato. Esfrie, porcione em 100 g e congele." },
+  { id: "cubo-pure", grupo: "Marmitas da semana: carboidrato", nome: "Cubos de purê de mandioca", rendimento: 8, pesoPorcao: "120 g", validadeDias: 90,
+    ingredientes: [["mandioca-congelada", 1], ["manteiga", 0.1], ["leite-uht", 0.25]],
+    preparo: "Cozinhe a mandioca até ficar bem macia, tire os fios do meio e amasse com manteiga e leite quente. Porcione em forminhas e congele." },
+  { id: "cubo-arroz", grupo: "Marmitas da semana: carboidrato", nome: "Cubos de arroz branco", rendimento: 8, pesoPorcao: "100 g", validadeDias: 60,
+    ingredientes: [["arroz-branco", 0.5], ["alho", 0.2], ["oleo", 0.02]],
+    preparo: "Faça o arroz soltinho, espalhe numa assadeira para esfriar rápido (arroz morno parado é o maior risco), porcione e congele. Esquente com um pingo de água." },
+  { id: "cubo-feijao", grupo: "Marmitas da semana: carboidrato", nome: "Cubos de feijão", rendimento: 8, pesoPorcao: "120 g", validadeDias: 90,
+    ingredientes: [["feijao-carioca", 0.5], ["cebola", 0.1], ["alho", 0.3]],
+    preparo: "Deixe o feijão de molho por algumas horas, cozinhe na pressão por uns 25 min e tempere com cebola e alho refogados. Esfrie e congele em porções." },
+  { id: "cubo-legumes", grupo: "Marmitas da semana: legume", nome: "Brócolis e cenoura assados", rendimento: 6, pesoPorcao: "100 g", validadeDias: 60,
+    ingredientes: [["brocolis", 1], ["cenoura-baby", 1], ["azeite", 0.05]],
+    preparo: "Legumes congelados direto na air fryer com azeite e sal, 200 °C por uns 15 min, deixando al dente (no reaquecimento eles terminam). Esfrie, porcione e congele." }
+];
