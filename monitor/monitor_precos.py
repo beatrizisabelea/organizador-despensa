@@ -21,7 +21,10 @@ BASE = f"https://firestore.googleapis.com/v1/projects/{PROJ}/databases/(default)
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
       "Accept": "application/json", "Accept-Language": "pt-BR,pt;q=0.9"}
 logging.basicConfig(filename=AQUI / "monitor.log", level=logging.INFO, format="%(asctime)s %(message)s", encoding="utf-8")
-log = logging.info
+def log(msg):
+    logging.info(msg)
+    try: print(msg, flush=True)  # também mostra na tela quando rodado à mão
+    except Exception: pass
 
 # ---------------------------------------------------------------- Firestore REST
 def login():
