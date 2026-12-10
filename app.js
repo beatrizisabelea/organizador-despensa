@@ -310,8 +310,8 @@ function createFirebaseStore(fbUser) {
       await b.commit();
       return inv.despensaId;
     },
-    logAtividade(pid, texto) {
-      return fs.addDoc(C(pid, "atividades"), { uid: user.uid, por: user.displayName, texto: clamp(texto, 160), em: nowISO() }).catch(() => {});
+    logAtividade(pid, texto, extra = {}) {
+      return fs.addDoc(C(pid, "atividades"), { ...extra, uid: user.uid, por: user.displayName, texto: clamp(texto, 160), em: nowISO() }).catch(() => {});
     },
     leavePantry: (pid) => fs.updateDoc(P(pid), { membros: fs.arrayRemove(user.uid), [`membrosInfo.${user.uid}`]: fs.deleteField() }),
     removeMember: (pid, uid) => fs.updateDoc(P(pid), { membros: fs.arrayRemove(uid), [`membrosInfo.${uid}`]: fs.deleteField() }),
@@ -359,7 +359,7 @@ function createMemoryStore() {
       notify();
     },
     async createInvite(pid) { const code = randomCode(20); invites[code] = { despensaId: pid, usado: false }; return code; },
-    logAtividade() {},
+    logAtividade(pid, texto, extra = {}) { return this.add(pid, "atividades", { ...extra, uid: user.uid, por: user.displayName, texto: clamp(texto, 160), em: nowISO() }); },
     async joinWithInvite(code) {
       const inv = invites[code];
       if (!inv) throw new Error("No modo demonstração os convites só funcionam dentro desta aba.");
@@ -591,7 +591,7 @@ async function openPantry(pid) {
     s.watchCol(pid, "prontos", (a) => { state.prontos = a; renderHeader(); renderTab(); }),
     s.watchCol(pid, "receitas", (a) => { state.receitas = a.sort((x, y) => x.nome.localeCompare(y.nome)); renderTab(); }),
     s.watchCol(pid, "guia_rotulos", (a) => { state.rotulos = a; renderTab(); }),
-    ...(s.mode === "cloud" ? [s.watchCol(pid, "atividades", (a) => mostrarNovidades(pid, a), { orderBy: "em", dir: "desc", limit: 80 })] : []),
+    s.watchCol(pid, "atividades", (a) => { state.atividades = a; mostrarNovidades(pid, a); renderTab(); }, { orderBy: "em", dir: "desc", limit: 300 }),
     s.watchCol(pid, "historico_precos", (a) => { state.historico = a; renderTab(); }, { orderBy: "data", dir: "desc", limit: 300 }),
     s.watchDoc(pid, "dashboard_diario", "hoje", (d) => {
       state.dashboard = d;
@@ -626,13 +626,13 @@ function mostrarNovidades(pid, atividades) {
       ${arr.map((a) => `<div class="list-row"><span>${esc(a.texto)}</span><span class="muted tiny">${esc(fmtDateTime(a.em))}</span></div>`).join("")}</div>`).join("")}
       <div class="modal-foot"><span></span><button type="button" class="btn btn-primary" data-act="modal-close">Entendi</button></div></div>`);
 }
-const registrar = (texto) => { try { S().logAtividade?.(P(), texto); } catch {} };
+const registrar = (texto, extra = {}) => { try { S().logAtividade?.(P(), texto, extra); } catch {} };
 
 function closePantry() {
   state._novidadesVistas = null;
   state.unsub.forEach((u) => { try { u(); } catch {} });
   state.unsub = [];
-  Object.assign(state, { pantryId: null, pantry: null, itens: [], prontos: [], receitas: [], rotulos: [], historico: [], dashboard: null });
+  Object.assign(state, { pantryId: null, pantry: null, itens: [], prontos: [], receitas: [], rotulos: [], historico: [], atividades: [], dashboard: null });
 }
 function goPantries() {
   closePantry();
@@ -680,7 +680,7 @@ function renderTab() {
     return;
   }
   state._pendingRender = false;
-  const fn = { estoque: renderEstoque, compras: renderCompras, prontos: renderProntos, receitas: renderReceitas, guia: renderGuia }[state.tab];
+  const fn = { estoque: renderEstoque, compras: renderCompras, prontos: renderProntos, receitas: renderReceitas, historico: renderHistorico, guia: renderGuia }[state.tab];
   $("#tabContent").innerHTML = fn ? fn() : "";
 }
 document.addEventListener("focusout", () => setTimeout(() => { if (state._pendingRender) renderTab(); }, 0));
@@ -886,6 +886,48 @@ function renderReceitas() {
     ${state.receitas.length ? `<div class="cards">${cards}</div>` : `<div class="card empty">Cadastre as receitas que vocês fazem (escondidinho, lasanha, onigiri…) ligando aos itens da despensa.</div>`}`;
 }
 
+// ---------------------------------------------------------------- HISTÓRICO
+function renderHistorico() {
+  const q = norm(state.busca);
+  const lista = (state.atividades || []).filter((a) => !q || norm(`${a.texto} ${a.por}`).includes(q));
+  const porDia = {};
+  for (const a of lista) (porDia[String(a.em).slice(0, 10)] ||= []).push(a);
+  return `<div class="section-title"><h2>Histórico</h2><span class="muted small">Últimos ${lista.length} registros</span></div>
+    <div class="filters"><input type="search" data-input="busca" placeholder="Buscar (ex.: requeijão) para ver se já lançou…" value="${esc(state.busca)}" /></div>
+    ${Object.entries(porDia).map(([dia, arr]) => `<div class="cat-head">${esc(fmtDate(dia))}</div><div class="card">
+      ${arr.map((a) => `<div class="list-row"><div><div>${esc(a.texto)}</div><div class="muted tiny">${esc(a.por || "")} · ${esc(fmtDateTime(a.em))}</div></div>
+        <div class="row">${a.tipo === "compra" && a.itemId ? `<button type="button" class="btn btn-outline btn-sm" data-act="ativ-desfazer" data-id="${esc(a.id)}">Desfazer</button>` : ""}
+        <button type="button" class="btn btn-ghost btn-sm" data-act="ativ-del" data-id="${esc(a.id)}" aria-label="Excluir registro">×</button></div></div>`).join("")}
+    </div>`).join("") || `<div class="card empty">Nada registrado ainda.</div>`}
+    <p class="muted tiny">"Desfazer" tira do estoque o lote daquela compra (e o preço registrado junto). O × só apaga a linha do histórico.</p>`;
+}
+async function desfazerCompra(ativId) {
+  const a = (state.atividades || []).find((x) => x.id === ativId);
+  if (!a || !confirm(`Desfazer "${a.texto}"? Isso tira do estoque o que foi lançado nessa compra.`)) return;
+  try {
+    if (itemById(a.itemId)) {
+      await S().transact(P(), "itens", a.itemId, (it) => {
+        const lotes = it.lotes || [];
+        let tirar = num(a.qtd);
+        let novos = lotes;
+        if (a.loteId && lotes.some((l) => l.id === a.loteId)) {
+          tirar = num(lotes.find((l) => l.id === a.loteId).qtd);
+          novos = lotes.filter((l) => l.id !== a.loteId);
+        } else {
+          novos = consumirLotes(lotes, tirar); // compra antiga, sem id de lote: tira a quantidade
+        }
+        const total = round2(novos.reduce((s, l) => s + num(l.qtd), 0));
+        const out = { ...it, lotes: novos, estoque: tipoDe(it) === "recorrente" ? total : round2(Math.max(0, num(it.estoque) - tirar)), ...carimbo() };
+        if (tipoDe(it) === "recorrente" && total <= 0) out.estado = "acabou";
+        return out;
+      });
+    }
+    if (a.precoId) { try { await S().remove(P(), "historico_precos", a.precoId); } catch {} }
+    await S().remove(P(), "atividades", a.id);
+    toast("Compra desfeita.");
+  } catch (e) { reportErr(e); }
+}
+
 // ---------------------------------------------------------------- GUIA
 function renderGuia() {
   const q = norm(state.busca);
@@ -930,9 +972,13 @@ async function setEstado(id, estado) {
 }
 
 // delta > 0 = comprei; delta < 0 = usei (FIFO). Usa transação para não perder edições simultâneas.
-async function ajustarEstoque(id, delta, validadeISO, marca = "", tamanho = "") {
+async function ajustarEstoque(id, delta, validadeISO, marca = "", tamanho = "", opts = {}) {
   const nomeIt = itemById(id)?.nome || "Item";
-  registrar(delta > 0 ? `Comprou ${fmtNum(delta)} ${nomeIt}${marca ? " (" + marca + ")" : ""}` : `Usou ${fmtNum(-delta)} ${nomeIt}`);
+  const loteId = randomCode(10);
+  if (!opts.semRegistro) {
+    if (delta > 0) registrar(`Comprou ${fmtNum(delta)} ${nomeIt}${marca ? " (" + marca + ")" : ""}`, { tipo: "compra", itemId: id, qtd: delta, loteId });
+    else registrar(`Usou ${fmtNum(-delta)} ${nomeIt}`, { tipo: "uso", itemId: id, qtd: -delta });
+  }
   try {
     await S().transact(P(), "itens", id, (it) => {
       if (tipoDe(it) === "recorrente") {
@@ -940,7 +986,7 @@ async function ajustarEstoque(id, delta, validadeISO, marca = "", tamanho = "") 
         const tinha = (it.lotes || []).reduce((s, l) => s + num(l.qtd), 0);
         if (delta > 0) {
           const val = validadeISO || (num(it.validadeDias) > 0 ? addDaysISO(num(it.validadeDias)) : "");
-          it.lotes = [...(it.lotes || []), { qtd: delta, validade: val, marca: clamp(marca, 40), tamanho: clamp(tamanho, 20) }];
+          it.lotes = [...(it.lotes || []), { id: loteId, qtd: delta, validade: val, marca: clamp(marca, 40), tamanho: clamp(tamanho, 20) }];
           Object.assign(it, { estado: "tem", naLista: false });
         } else if (tinha > 0) {
           it.lotes = consumirLotes(it.lotes, Math.min(tinha, -delta));
@@ -952,7 +998,7 @@ async function ajustarEstoque(id, delta, validadeISO, marca = "", tamanho = "") 
       const atual = num(it.estoque);
       if (delta > 0) {
         const val = validadeISO || (num(it.validadeDias) > 0 ? addDaysISO(num(it.validadeDias)) : "");
-        it.lotes = [...(it.lotes || []), { qtd: delta, validade: val, marca: clamp(marca, 40), tamanho: clamp(tamanho, 20) }];
+        it.lotes = [...(it.lotes || []), { id: loteId, qtd: delta, validade: val, marca: clamp(marca, 40), tamanho: clamp(tamanho, 20) }];
         it.estoque = round2(atual + delta);
         it.naLista = false;
       } else {
@@ -963,6 +1009,7 @@ async function ajustarEstoque(id, delta, validadeISO, marca = "", tamanho = "") 
       it.conferido = true;
       return { ...it, ...carimbo() };
     });
+    return loteId;
   } catch (e) { reportErr(e); }
 }
 
@@ -1389,6 +1436,7 @@ function parseNota() {
   $("#notaPreview").innerHTML = rows.length ? `
     ${rows.map((r) => `<div class="card nota-row" style="padding:10px">
       <div class="muted tiny">${esc(r.original)}</div>
+      ${r.itemId && (state.atividades || []).some((a) => a.tipo === "compra" && a.itemId === r.itemId && daysUntil(String(a.em).slice(0, 10)) >= -1) ? `<div class="note" style="margin-top:4px">Já tem compra deste item lançada hoje ou ontem — veja o Histórico para não duplicar.</div>` : ""}
       <div class="grid-2" style="margin-top:6px">
         <div><label class="label">Nome do item</label><input class="n-nome" maxlength="80" value="${esc(r.nome)}" /></div>
         <div><label class="label">Marca (vai para o lote)</label><input class="n-marca" maxlength="40" value="${esc(r.marca)}" /></div>
@@ -1429,9 +1477,11 @@ async function saveNota() {
         const dias = val ? Math.max(1, daysUntil(val)) : 30; // validade do rótulo define se é despensa (>= 60 dias) ou recorrente
         itemId = igual ? igual.id : await S().add(P(), "itens", novoItem({ nome, conferido: true, validadeDias: dias, ...(tam || {}) }));
       }
-      if (qtd > 0) await ajustarEstoque(itemId, qtd, val || undefined, marca, tam ? `${fmtNum(tam.embQtd)} ${tam.embMedida}` : "");
+      const loteId = qtd > 0 ? await ajustarEstoque(itemId, qtd, val || undefined, marca, tam ? `${fmtNum(tam.embQtd)} ${tam.embMedida}` : "", { semRegistro: true }) : null;
       const itx = itemById(itemId) || { id: itemId, nome };
-      if (preco > 0) await S().add(P(), "historico_precos", registroPreco(itx, preco, { mercado, data, origem: "nota", marca, ...(tam || {}) }));
+      const precoId = preco > 0 ? await S().add(P(), "historico_precos", registroPreco(itx, preco, { mercado, data, origem: "nota", marca, ...(tam || {}) })) : null;
+      registrar(`Comprou ${fmtNum(qtd)} ${itx.nome || nome}${marca ? " (" + marca + ")" : ""}${preco > 0 ? " · " + brl(preco) : ""}${val ? " · val. " + fmtDate(val) : ""}`,
+        { tipo: "compra", itemId, qtd, loteId: loteId || null, precoId: precoId || null });
       n++;
     }
     closeModal();
@@ -1854,6 +1904,10 @@ document.addEventListener("click", async (ev) => {
     case "rotulo-del": try { await S().remove(P(), "guia_rotulos", id); } catch (e) { reportErr(e); } return;
     case "settings": return openSettings();
     case "invite": return makeInvite();
+    case "ativ-desfazer": return desfazerCompra(id);
+    case "ativ-del":
+      if (confirm("Apagar só esta linha do histórico? (o estoque não muda)")) { try { await S().remove(P(), "atividades", id); } catch (e) { reportErr(e); } }
+      return;
     case "notif-ativar": return ativarNotificacoes();
     case "local-del": return delLocal(num(v));
     case "cat-del": return delCategoria(num(v));
@@ -1914,7 +1968,7 @@ document.addEventListener("input", (ev) => {
   if (ev.target.dataset.input === "busca") {
     state.busca = ev.target.value;
     const pos = ev.target.selectionStart;
-    $("#tabContent").innerHTML = (state.tab === "guia" ? renderGuia : renderEstoque)();
+    $("#tabContent").innerHTML = ({ guia: renderGuia, historico: renderHistorico }[state.tab] || renderEstoque)();
     const box = $("[data-input=busca]");
     if (box) { box.focus(); box.setSelectionRange(pos, pos); }
   }

@@ -73,6 +73,7 @@ service cloud.firestore {
         allow read: if isMember(id);
         allow create: if isMember(id) && request.resource.data.uid == request.auth.uid
           && request.resource.data.texto is string && request.resource.data.texto.size() <= 160;
+        allow delete: if isMember(id);
       }
       match /prontos/{doc} {
         allow read, write: if isMember(id);
