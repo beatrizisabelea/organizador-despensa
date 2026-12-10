@@ -281,13 +281,15 @@ function createFirebaseStore(fbUser) {
         else tx.set(ref, next);
       });
     },
-    async createInvite(pid) {
+    async createInvite(pid, acessoDias = 0) {
       const code = randomCode(20);
       await fs.setDoc(fs.doc(db, "convites", code), {
         despensaId: pid,
         criadoPor: user.uid,
         usado: false,
-        expiraEm: fs.Timestamp.fromDate(new Date(Date.now() + 7 * 86400000))
+        expiraEm: fs.Timestamp.fromDate(new Date(Date.now() + 7 * 86400000)),
+        // 0 = morador (acesso permanente); senão, o acesso termina nesse dia
+        acessoAte: acessoDias > 0 ? fs.Timestamp.fromDate(new Date(Date.now() + acessoDias * 86400000)) : null
       });
       return code;
     },
@@ -301,12 +303,15 @@ function createFirebaseStore(fbUser) {
       const b = fs.writeBatch(db);
       b.update(P(inv.despensaId), {
         membros: fs.arrayUnion(user.uid),
-        [`membrosInfo.${user.uid}`]: { nome: clamp(nome, 40) },
+        [`membrosInfo.${user.uid}`]: { nome: clamp(nome, 40), acessoAte: inv.acessoAte || null },
         ultimoConvite: code
       });
       b.update(cRef, { usado: true, usadoPor: user.uid });
       await b.commit();
       return inv.despensaId;
+    },
+    logAtividade(pid, texto) {
+      return fs.addDoc(C(pid, "atividades"), { uid: user.uid, por: user.displayName, texto: clamp(texto, 160), em: nowISO() }).catch(() => {});
     },
     leavePantry: (pid) => fs.updateDoc(P(pid), { membros: fs.arrayRemove(user.uid), [`membrosInfo.${user.uid}`]: fs.deleteField() }),
     removeMember: (pid, uid) => fs.updateDoc(P(pid), { membros: fs.arrayRemove(uid), [`membrosInfo.${uid}`]: fs.deleteField() }),
@@ -354,6 +359,7 @@ function createMemoryStore() {
       notify();
     },
     async createInvite(pid) { const code = randomCode(20); invites[code] = { despensaId: pid, usado: false }; return code; },
+    logAtividade() {},
     async joinWithInvite(code) {
       const inv = invites[code];
       if (!inv) throw new Error("No modo demonstração os convites só funcionam dentro desta aba.");
@@ -571,7 +577,9 @@ async function openPantry(pid) {
   const s = state.store;
   state.unsub.push(
     s.watchPantry(pid, (p) => {
-      if (!p || !(p.membros || []).includes(state.user.uid)) {
+      const ate = p?.membrosInfo?.[state.user.uid]?.acessoAte;
+      const venceu = ate && (ate.toDate ? ate.toDate() : new Date(ate)) < new Date();
+      if (!p || !(p.membros || []).includes(state.user.uid) || venceu) {
         if (state.pantryId === pid) { toast("Você não tem mais acesso a essa despensa.", true); goPantries(); }
         return;
       }
@@ -583,6 +591,7 @@ async function openPantry(pid) {
     s.watchCol(pid, "prontos", (a) => { state.prontos = a; renderHeader(); renderTab(); }),
     s.watchCol(pid, "receitas", (a) => { state.receitas = a.sort((x, y) => x.nome.localeCompare(y.nome)); renderTab(); }),
     s.watchCol(pid, "guia_rotulos", (a) => { state.rotulos = a; renderTab(); }),
+    ...(s.mode === "cloud" ? [s.watchCol(pid, "atividades", (a) => mostrarNovidades(pid, a), { orderBy: "em", dir: "desc", limit: 80 })] : []),
     s.watchCol(pid, "historico_precos", (a) => { state.historico = a; renderTab(); }, { orderBy: "data", dir: "desc", limit: 300 }),
     s.watchDoc(pid, "dashboard_diario", "hoje", (d) => {
       state.dashboard = d;
@@ -600,7 +609,27 @@ async function openPantry(pid) {
   setTab(state.tab);
 }
 
+// Pop-up "enquanto você esteve fora": o que os outros membros fizeram desde a sua última visita.
+function mostrarNovidades(pid, atividades) {
+  if (state._novidadesVistas === pid) return; // só na entrada
+  state._novidadesVistas = pid;
+  const chave = `despensa_visita_${pid}_${state.user.uid}`;
+  let ultima = null;
+  try { ultima = localStorage.getItem(chave); localStorage.setItem(chave, nowISO()); } catch {}
+  if (!ultima) return;
+  const novas = atividades.filter((a) => a.em > ultima && a.uid !== state.user.uid).slice(0, 40);
+  if (!novas.length) return;
+  const porPessoa = {};
+  for (const a of novas) (porPessoa[a.por || "Alguém"] ||= []).push(a);
+  openModal(`${modalHead("Enquanto você esteve fora")}
+    <div class="stack">${Object.entries(porPessoa).map(([quemFez, arr]) => `<div class="card"><h3>${esc(quemFez)}</h3>
+      ${arr.map((a) => `<div class="list-row"><span>${esc(a.texto)}</span><span class="muted tiny">${esc(fmtDateTime(a.em))}</span></div>`).join("")}</div>`).join("")}
+      <div class="modal-foot"><span></span><button type="button" class="btn btn-primary" data-act="modal-close">Entendi</button></div></div>`);
+}
+const registrar = (texto) => { try { S().logAtividade?.(P(), texto); } catch {} };
+
 function closePantry() {
+  state._novidadesVistas = null;
   state.unsub.forEach((u) => { try { u(); } catch {} });
   state.unsub = [];
   Object.assign(state, { pantryId: null, pantry: null, itens: [], prontos: [], receitas: [], rotulos: [], historico: [], dashboard: null });
@@ -733,15 +762,16 @@ function renderEstoque() {
     <div class="row" style="margin-top:18px"><button type="button" class="btn btn-outline" data-act="catalog">+ Do catálogo</button></div>`;
 }
 
+const categoriasDaCasa = () => (Array.isArray(state.pantry?.categorias) && state.pantry.categorias.length ? state.pantry.categorias : CATEGORIAS);
 function agrupar(arr, cardFn) {
   if (state.ordem !== "categoria") return `<div class="cards">${arr.map(cardFn).join("")}</div>`;
-  const cats = [...new Set([...CATEGORIAS, ...arr.map((i) => i.categoria)])].filter((c) => arr.some((i) => i.categoria === c));
+  const cats = [...new Set([...categoriasDaCasa(), ...arr.map((i) => i.categoria)])].filter((c) => arr.some((i) => i.categoria === c));
   return cats.map((c) => `<div class="cat-head">${esc(c)}</div><div class="cards">${arr.filter((i) => i.categoria === c).map(cardFn).join("")}</div>`).join("");
 }
 function dropdownCategorias() {
   const n = state.filtroCats.length;
   const conta = (c) => state.itens.filter((i) => i.categoria === c).length;
-  const cats = [...new Set([...CATEGORIAS, ...state.itens.map((i) => i.categoria)])];
+  const cats = [...new Set([...categoriasDaCasa(), ...state.itens.map((i) => i.categoria)])];
   return `<div class="dd">
     <button type="button" class="chip ${n ? "active" : ""}" data-act="cat-toggle" aria-expanded="${state.catOpen}">${n ? `Categorias (${n})` : "Todas as categorias"} ▾</button>
     ${state.catOpen ? `<div class="dd-panel">
@@ -893,13 +923,16 @@ const P = () => state.pantryId;
 const itemById = (id) => state.itens.find((i) => i.id === id);
 
 async function setEstado(id, estado) {
+  registrar(`${itemById(id)?.nome || "Item"}: marcou "${{ tem: "tem", acabando: "acabando", acabou: "acabou" }[estado] || estado}"`);
   try {
     await S().update(P(), "itens", id, { estado, naLista: estado === "tem" ? false : itemById(id)?.naLista || false, conferido: true, ...carimbo() });
   } catch (e) { reportErr(e); }
 }
 
 // delta > 0 = comprei; delta < 0 = usei (FIFO). Usa transação para não perder edições simultâneas.
-async function ajustarEstoque(id, delta, validadeISO, marca = "") {
+async function ajustarEstoque(id, delta, validadeISO, marca = "", tamanho = "") {
+  const nomeIt = itemById(id)?.nome || "Item";
+  registrar(delta > 0 ? `Comprou ${fmtNum(delta)} ${nomeIt}${marca ? " (" + marca + ")" : ""}` : `Usou ${fmtNum(-delta)} ${nomeIt}`);
   try {
     await S().transact(P(), "itens", id, (it) => {
       if (tipoDe(it) === "recorrente") {
@@ -907,7 +940,7 @@ async function ajustarEstoque(id, delta, validadeISO, marca = "") {
         const tinha = (it.lotes || []).reduce((s, l) => s + num(l.qtd), 0);
         if (delta > 0) {
           const val = validadeISO || (num(it.validadeDias) > 0 ? addDaysISO(num(it.validadeDias)) : "");
-          it.lotes = [...(it.lotes || []), { qtd: delta, validade: val, marca: clamp(marca, 40) }];
+          it.lotes = [...(it.lotes || []), { qtd: delta, validade: val, marca: clamp(marca, 40), tamanho: clamp(tamanho, 20) }];
           Object.assign(it, { estado: "tem", naLista: false });
         } else if (tinha > 0) {
           it.lotes = consumirLotes(it.lotes, Math.min(tinha, -delta));
@@ -919,7 +952,7 @@ async function ajustarEstoque(id, delta, validadeISO, marca = "") {
       const atual = num(it.estoque);
       if (delta > 0) {
         const val = validadeISO || (num(it.validadeDias) > 0 ? addDaysISO(num(it.validadeDias)) : "");
-        it.lotes = [...(it.lotes || []), { qtd: delta, validade: val, marca: clamp(marca, 40) }];
+        it.lotes = [...(it.lotes || []), { qtd: delta, validade: val, marca: clamp(marca, 40), tamanho: clamp(tamanho, 20) }];
         it.estoque = round2(atual + delta);
         it.naLista = false;
       } else {
@@ -934,6 +967,7 @@ async function ajustarEstoque(id, delta, validadeISO, marca = "") {
 }
 
 async function marcarAcabou(id) {
+  registrar(`${itemById(id)?.nome || "Item"}: acabou`);
   try {
     await S().transact(P(), "itens", id, (it) => {
       if (tipoDe(it) === "recorrente") return { ...it, estado: "acabou", lotes: [], estoque: 0, ...carimbo() };
@@ -974,6 +1008,11 @@ function openModal(html) {
   if (first) setTimeout(() => first.focus(), 30);
 }
 function closeModal(vindoDoVoltar = false) {
+  if (state._modalSujo && !confirm("Descartar o que você preencheu?")) {
+    if (vindoDoVoltar) { history.pushState({ modal: true }, ""); modalNoHistorico = true; }
+    return;
+  }
+  state._modalSujo = false;
   if (!vindoDoVoltar && modalNoHistorico) { modalNoHistorico = false; history.back(); }
   stopVoice();
   $("#modal").classList.add("hidden");
@@ -993,7 +1032,7 @@ function openItemModal(id) {
   <form id="itemForm" class="stack" data-id="${esc(id || "")}">
     <div class="grid-2">
       <div><label class="label">Nome</label><input id="fNome" required maxlength="80" value="${esc(it.nome)}" /></div>
-      <div><label class="label">Categoria</label><select id="fCat">${CATEGORIAS.map((c) => opt(c, c, c === it.categoria)).join("")}</select></div>
+      <div><label class="label">Categoria</label><select id="fCat">${[...new Set([...categoriasDaCasa(), it.categoria].filter(Boolean))].map((c) => opt(c, c, c === it.categoria)).join("")}</select></div>
     </div>
     <div class="grid-3">
       <div><label class="label">Onde guardar</label><select id="fArm">${["ambiente", "geladeira", "freezer"].map((a) => opt(a, a, a === it.armazenamento)).join("")}</select></div>
@@ -1237,6 +1276,7 @@ function openFizModal(id) {
 async function saveFiz(form) {
   const r = state.receitas.find((x) => x.id === form.dataset.id);
   if (!r) return;
+  registrar(`Fez a receita ${r.nome}`);
   try {
     for (const ing of r.ingredientes || []) {
       const it = itemById(ing.itemId);
@@ -1260,7 +1300,7 @@ function openNotaModal() {
   <div class="stack">
     <p class="muted small">Digite ou cole uma linha por produto: <code>nome | quantidade | preço de 1 unidade | validade (opcional)</code> — o R$/kg ou R$/L sai do tamanho de embalagem cadastrado no item. Ex.: <code>Atum sólido | 4 | 7,39 | 2027-08-15</code>.<br><strong>Lista de outra IA:</strong> uma linha por produto, como "Requeijão Catupiry 200g: 3 unidades | Validade: 03/03/2027 | Preço: R$ 6,89/un.".<br><strong>Nota de loja física:</strong> aponte a câmera do celular para o QR Code da nota, abra a página da Fazenda, selecione todo o texto, copie e cole aqui. O app reconhece os itens sozinho.</p>
     <div class="grid-2"><div><label class="label">Mercado</label><input id="nMercado" maxlength="40" placeholder="Ex.: Carrefour Brooklin" /></div><div><label class="label">Data</label><input id="nData" type="date" value="${esc(todayISO())}" /></div></div>
-    <textarea id="nTexto" rows="5" maxlength="6000" placeholder="Leite UHT integral | 12 | 4,79"></textarea>
+    <textarea id="nTexto" rows="5" maxlength="20000" placeholder="Leite UHT integral | 12 | 4,79"></textarea>
     <button type="button" class="btn btn-outline" data-act="nota-parse">Conferir linhas</button>
     <div id="notaPreview" class="stack-sm"></div>
   </div>`);
@@ -1287,7 +1327,14 @@ function tamanhoDoNome(nome) {
   return { embQtd: num(m[1], 1) * num(m[2]), embMedida: un === "l" ? "L" : un };
 }
 const brNumero = (v) => num(String(v ?? "").replace(/\.(?=\d{3}(\D|$))/g, ""));
-const dataBrParaIso = (d) => { const m = String(d || "").match(/(\d{2})\/(\d{2})\/(\d{4})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : ""; };
+const dataBrParaIso = (d) => {
+  const m = String(d || "").match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  const mm = String(d || "").match(/(\d{1,2})\/(\d{4})/); // só mês/ano: último dia do mês
+  if (!mm) return "";
+  const ult = new Date(Number(mm[2]), Number(mm[1]), 0).getDate();
+  return `${mm[2]}-${mm[1].padStart(2, "0")}-${String(ult).padStart(2, "0")}`;
+};
 
 // Lista ditada / organizada por outra IA, uma linha por produto. Ex.:
 // "Requeijão Light Catupiry 200g: 3 unidades | Validade: 03/03/2027 | Preço: R$ 6,89/un. (R$ 34,46/kg)"
@@ -1295,16 +1342,17 @@ function lerListaCompra(texto) {
   const out = [];
   for (const bruta of String(texto || "").split(/\n+/)) {
     const l = bruta.replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/^[\s•\-*\d.)]+(?=\D)/, "").trim();
-    const m = l.match(/^(.{2,120}?)\s*[:–-]\s*(\d+(?:[.,]\d+)?)\s*(?:x\s*)?(?:unidades?|unid\.?|un\.?|latas?|pacotes?|pcts?|caixas?|potes?|bandejas?|garrafas?|vidros?|sacos?|kg|g|l|litros?)?\b/i);
+    const m = l.match(/^(.{2,160}?)\s*:\s*(\d+(?:[.,]\d+)?)?/);
     if (!m) continue;
     const preco = l.match(/pre[çc]o[^R\d]*R?\$?\s*([\d.,]+)/i);
-    out.push({ nome: clamp(m[1], 80), qtd: brNumero(m[2]), preco: preco ? brNumero(preco[1]) : 0, validade: dataBrParaIso((l.match(/validade[^\d]*(\d{2}\/\d{2}\/\d{4})/i) || [])[1]) });
-    if (out.length >= 80) break;
+    const val = (l.match(/validade[^\d]*(\d{1,2}\/\d{1,2}\/\d{4}|\d{1,2}\/\d{4})/i) || [])[1];
+    out.push({ nome: clamp(m[1], 120), qtd: m[2] ? brNumero(m[2]) : 1, preco: preco ? brNumero(preco[1]) : 0, validade: dataBrParaIso(val) });
+    if (out.length >= 200) break;
   }
   return out;
 }
 // Marcas conhecidas + as que a casa já usou (marca fixa dos itens e marca dos lotes).
-const MARCAS = ["Sadia", "Perdigão", "Seara", "Aurora", "Swift", "Friboi", "Catupiry", "Itambé", "Italac", "Piracanjuba", "Nestlé", "Ninho", "Molico", "Elegê", "Parmalat", "Tirolez", "Président", "Vigor", "Danone", "Polenghi", "Scala", "Quatá", "Barilla", "Adria", "Renata", "Galo", "Divella", "Camil", "Tio João", "Prato Fino", "Kicaldo", "Yoki", "Kitano", "Sazón", "Sazon", "BR Spices", "Knorr", "Maggi", "Ajinomoto", "Fugini", "Quero", "Heinz", "Hellmann's", "Pomarola", "Elefante", "Gomes da Costa", "Coqueiro", "Pescador", "Liza", "Soya", "Gallo", "Andorinha", "Borges", "Qualy", "Doriana", "Aviação", "Fleischmann", "Dona Benta", "Pilão", "Melitta", "3 Corações", "Tamanduá Bandeira", "Coca-Cola", "Guaraná Antarctica", "Del Valle", "Natural One", "Ypê", "Omo", "Comfort", "Downy", "Veja", "Pinho Sol", "Finish", "Neve", "Personal", "Scott", "Bombril", "Fiat Lux", "Whiskas", "Royal Canin", "Premier", "GranPlus", "Golden", "Guabi", "Pipicat", "Minuano", "Bauducco", "Wickbold", "Pullman", "Seven Boys", "Visconti"];
+const MARCAS = ["Sadia", "Perdigão", "Seara", "Aurora", "Swift", "Friboi", "Catupiry", "Itambé", "Italac", "Piracanjuba", "Nestlé", "Ninho", "Molico", "Elegê", "Parmalat", "Tirolez", "Président", "Vigor", "Danone", "Polenghi", "Scala", "Quatá", "Barilla", "Adria", "Renata", "Galo", "Divella", "Camil", "Tio João", "Prato Fino", "Kicaldo", "Yoki", "Kitano", "Sazón", "Sazon", "BR Spices", "Knorr", "Maggi", "Ajinomoto", "Fugini", "Quero", "Heinz", "Hellmann's", "Pomarola", "Elefante", "Gomes da Costa", "Coqueiro", "Pescador", "Liza", "Soya", "Gallo", "Andorinha", "Borges", "Qualy", "Doriana", "Aviação", "Fleischmann", "Dona Benta", "Pilão", "Melitta", "3 Corações", "Tamanduá Bandeira", "Coca-Cola", "Guaraná Antarctica", "Del Valle", "Natural One", "Ypê", "Omo", "Comfort", "Downy", "Veja", "Pinho Sol", "Finish", "Neve", "Personal", "Scott", "Bombril", "Fiat Lux", "Whiskas", "Royal Canin", "Premier", "GranPlus", "Golden", "Guabi", "Pipicat", "Minuano", "Bauducco", "Wickbold", "Pullman", "Seven Boys", "Visconti", "Predilecta", "Jussara", "Maratá", "Robinson Crusoe", "Limpol", "Havanna", "Montevergine", "Dia", "Qualitá", "Taeq", "Great Value", "Carrefour", "Bom Preço", "Kimberly", "Frimesa", "Batavo", "Nescau", "Toddy", "Pepsi", "Fanta", "Sprite", "Schweppes", "Crystal", "Lindt", "Garoto", "Lacta", "Hershey's", "Arcor", "Marilan", "Piraquê", "Vitarella", "Triunfo", "Tostines", "Club Social", "Sabor Natural", "Mãe Terra", "Jasmine", "Vitao"];
 function marcasConhecidas() {
   const daCasa = state.itens.flatMap((i) => [i.marcaFixa, ...(i.lotes || []).map((l) => l.marca)]).filter(Boolean);
   return [...new Set([...daCasa, ...MARCAS])].sort((a, b) => b.length - a.length); // nomes longos primeiro ("BR Spices" antes de "BR")
@@ -1318,6 +1366,7 @@ function separarMarca(nome) {
     if (re.test(txt)) { marca = m; txt = txt.replace(re, "$1"); break; }
   }
   const generico = txt
+    .replace(/\s*[—–-]\s*pe[çc]a\s*\d+/gi, " ")
     .replace(/(?:\d+\s*[x×]\s*)?\d+(?:[.,]\d+)?\s*(kg|g|gr|ml|l|lt|litros?)\b/gi, " ")
     .replace(/\s+/g, " ").replace(/^[\s,–-]+|[\s,–-]+$/g, "").trim();
   return { marca, generico: clamp(generico || nome, 80) };
@@ -1329,13 +1378,13 @@ function parseNota() {
   const nfce = lerTextoNfce(txt);
   const listaToda = nfce.length ? [] : lerListaCompra(txt);
   const lista = listaToda.some((x) => x.preco > 0 || x.validade) ? listaToda : []; // sem preço/validade em algumas linhas também vale
-  const base = nfce.length ? nfce : lista.length ? lista : txt.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 80).map((l) => {
+  const base = nfce.length ? nfce : lista.length ? lista : txt.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 200).map((l) => {
     const p = l.split(/\s*[|;]\s*/);
     return { nome: clamp(p[0], 80), qtd: num(p[1], 1), preco: num(p[2], 0), validade: /^\d{4}-\d{2}-\d{2}$/.test(p[3] || "") ? p[3] : "" };
   });
   const rows = base.map((r) => {
     const { marca, generico } = separarMarca(r.nome);
-    return { ...r, original: r.nome, marca, nome: generico, validade: r.validade || "", itemId: (melhorItem(generico) || melhorItem(r.nome))?.id || "" };
+    return { ...r, original: r.nome, marca, nome: generico, tam: tamanhoDoNome(r.nome), validade: r.validade || "", itemId: (melhorItem(generico) || melhorItem(r.nome))?.id || "" };
   });
   $("#notaPreview").innerHTML = rows.length ? `
     ${rows.map((r) => `<div class="card nota-row" style="padding:10px">
@@ -1349,7 +1398,12 @@ function parseNota() {
         <input class="n-qtd" type="number" min="0" step="0.5" value="${esc(r.qtd)}" aria-label="Quantidade" />
         <input class="n-preco" type="number" min="0" step="0.01" value="${esc(r.preco)}" aria-label="Preço unitário" />
       </div>
-      <input class="n-val" type="date" value="${esc(r.validade)}" style="margin-top:6px" aria-label="Validade" />
+      <div class="grid-3" style="margin-top:6px">
+        <div><label class="label">Tamanho de 1 unidade</label><input class="n-tam" type="number" min="0" step="0.001" value="${esc(r.tam?.embQtd ?? "")}" placeholder="ex.: 300" /></div>
+        <div><label class="label">Medida</label><select class="n-med">${["g", "kg", "ml", "L", "unid"].map((m) => opt(m, m, m === (r.tam?.embMedida || "g"))).join("")}</select></div>
+        <div><label class="label">Validade</label><input class="n-val" type="date" value="${esc(r.validade)}" aria-label="Validade" /></div>
+      </div>
+      <p class="muted tiny" style="margin:4px 0 0">Peso variável (fatiado na hora)? Quantidade 1, o peso que veio no tamanho e o preço total no preço.</p>
       <input class="n-orig" type="hidden" value="${esc(r.original)}" />
     </div>`).join("")}
     <div class="modal-foot"><span class="muted tiny">Confira o item de destino de cada linha.</span><button type="button" class="btn btn-primary" data-act="nota-save">Lançar no estoque</button></div>` : `<p class="muted small">Nenhuma linha reconhecida.</p>`;
@@ -1367,14 +1421,15 @@ async function saveNota() {
       const nome = clamp($(".n-nome", row).value, 80) || "Item";
       const marca = clamp($(".n-marca", row).value, 40);
       if (!itemId) continue;
-      const tam = tamanhoDoNome($(".n-orig", row).value) || tamanhoDoNome(nome);
+      const tamQ = num($(".n-tam", row).value, 0);
+      const tam = tamQ > 0 ? { embQtd: tamQ, embMedida: $(".n-med", row).value } : null;
       if (itemId === "__novo") {
         // mesmo nome de um item que já existe (ex.: outra marca)? usa o existente em vez de duplicar
         const igual = state.itens.find((i) => norm(i.nome) === norm(nome));
         const dias = val ? Math.max(1, daysUntil(val)) : 30; // validade do rótulo define se é despensa (>= 60 dias) ou recorrente
         itemId = igual ? igual.id : await S().add(P(), "itens", novoItem({ nome, conferido: true, validadeDias: dias, ...(tam || {}) }));
       }
-      if (qtd > 0) await ajustarEstoque(itemId, qtd, val || undefined, marca);
+      if (qtd > 0) await ajustarEstoque(itemId, qtd, val || undefined, marca, tam ? `${fmtNum(tam.embQtd)} ${tam.embMedida}` : "");
       const itx = itemById(itemId) || { id: itemId, nome };
       if (preco > 0) await S().add(P(), "historico_precos", registroPreco(itx, preco, { mercado, data, origem: "nota", marca, ...(tam || {}) }));
       n++;
@@ -1432,7 +1487,8 @@ async function saveRotulo() {
 function openSettings() {
   const p = state.pantry;
   const souDono = p.dono === state.user.uid;
-  const membros = (p.membros || []).map((uid) => ({ uid, nome: p.membrosInfo?.[uid]?.nome || "Membro" }));
+  const isoDe = (t) => (t ? (t.toDate ? t.toDate() : new Date(t)).toISOString().slice(0, 10) : null);
+  const membros = (p.membros || []).map((uid) => ({ uid, nome: p.membrosInfo?.[uid]?.nome || "Membro", acessoAte: isoDe(p.membrosInfo?.[uid]?.acessoAte) }));
   openModal(`${modalHead("Ajustes da despensa")}
   <form id="settingsForm" class="stack">
     <div><label class="label">Nome</label><input id="sNome" maxlength="40" required value="${esc(p.nome)}" /></div>
@@ -1460,8 +1516,11 @@ function openSettings() {
   <div class="divider" style="margin:18px 0"></div>
   <div class="stack-sm">
     <h3>Membros</h3>
-    ${membros.map((m) => `<div class="list-row"><span>${esc(m.nome)}${m.uid === p.dono ? ' <span class="pill pill-soft">dono</span>' : ""}${m.uid === state.user.uid ? ' <span class="muted tiny">(você)</span>' : ""}</span>
+    ${membros.map((m) => `<div class="list-row"><span>${esc(m.nome)}${m.uid === p.dono ? ' <span class="pill pill-soft">dono</span>' : ""}${m.acessoAte ? ` <span class="pill pill-promo">até ${esc(fmtDate(m.acessoAte))}</span>` : m.uid !== p.dono ? ' <span class="pill pill-ok">morador</span>' : ""}${m.uid === state.user.uid ? ' <span class="muted tiny">(você)</span>' : ""}</span>
       ${souDono && m.uid !== p.dono ? `<button type="button" class="btn btn-danger btn-sm" data-act="member-remove" data-id="${esc(m.uid)}">Remover</button>` : ""}</div>`).join("")}
+    <h3 style="margin-top:14px">Categorias</h3>
+    <div class="row wrap-row">${categoriasDaCasa().map((c, i) => `<span class="chip">${esc(c)} <button type="button" class="link small" data-act="cat-del" data-v="${i}" aria-label="Apagar ${esc(c)}">×</button></span>`).join("")}</div>
+    <form id="catForm" class="row"><input id="catNova" maxlength="30" required placeholder="Nova categoria (ex.: Lanches)" /><button type="submit" class="btn btn-outline btn-sm">+ Criar</button></form>
     <h3 style="margin-top:14px">Onde vocês compram</h3>
     ${locaisDaCasa().map((l, i) => `<div class="list-row"><span>${esc(l.nome)}${num(l.desconto) ? ` <span class="pill pill-ok">-${fmtNum(l.desconto)}%</span>` : ""}${l.beneficio ? ` <span class="muted tiny">${esc(l.beneficio)}</span>` : ""}</span>
       <button type="button" class="btn btn-ghost btn-sm" data-act="local-del" data-v="${i}" aria-label="Remover">×</button></div>`).join("")}
@@ -1472,7 +1531,9 @@ function openSettings() {
       <button type="submit" class="btn btn-outline btn-sm">+ Adicionar local</button>
     </form>
     <h3 style="margin-top:14px">Convites</h3>
-    <button type="button" class="btn btn-outline" data-act="invite">Gerar convite (uso único, vale 7 dias)</button>
+    <p class="muted tiny">Quem entra fica na despensa até você remover. O link do convite é que vale 7 dias para ser usado.</p>
+    <div class="row wrap-row"><select id="convAcesso" style="width:auto">${[[0, "Morador (acesso permanente)"], [1, "Visita: 1 dia"], [7, "1 semana"], [30, "1 mês"], [90, "3 meses"]].map(([v, l]) => opt(v, l)).join("")}</select>
+    <button type="button" class="btn btn-outline" data-act="invite">Gerar convite</button></div>
     <div id="inviteBox"></div>
     ${!souDono ? `<button type="button" class="btn btn-danger btn-sm" data-act="leave">Sair desta despensa</button>` : ""}
   </div>
@@ -1533,6 +1594,28 @@ async function ativarNotificacoes() {
     toast("Notificações ativadas neste aparelho.");
   } catch (e) { reportErr(e); }
 }
+async function saveCategoria() {
+  const nome = clamp(fval("catNova"), 30);
+  const atual = categoriasDaCasa();
+  if (!nome) return;
+  if (atual.some((c) => norm(c) === norm(nome))) return toast("Essa categoria já existe.", true);
+  try { await S().updatePantry(P(), { categorias: [...atual, nome].slice(0, 60) }); openSettings(); } catch (e) { reportErr(e); }
+}
+async function delCategoria(i) {
+  const atual = categoriasDaCasa();
+  const cat = atual[i];
+  if (!cat) return;
+  const usando = state.itens.filter((it) => it.categoria === cat);
+  if (!confirm(usando.length ? `Apagar "${cat}"? ${usando.length} item(ns) vão para "Outros".` : `Apagar a categoria "${cat}"?`)) return;
+  try {
+    const nova = atual.filter((_, k) => k !== i);
+    if (!nova.includes("Outros")) nova.push("Outros");
+    await S().updatePantry(P(), { categorias: nova });
+    for (const it of usando) await S().update(P(), "itens", it.id, { categoria: "Outros", ...carimbo() });
+    state.filtroCats = state.filtroCats.filter((c) => c !== cat);
+    openSettings();
+  } catch (e) { reportErr(e); }
+}
 async function saveAgent() {
   const v = fval("sAgente").trim();
   if (v && !/^[A-Za-z0-9_-]{10,128}$/.test(v)) return toast("UID inválido.", true);
@@ -1543,9 +1626,10 @@ async function saveAgent() {
 }
 async function makeInvite() {
   try {
-    const code = await S().createInvite(P());
+    const dias = num(fval("convAcesso"), 0);
+    const code = await S().createInvite(P(), dias);
     const link = `${location.origin}${location.pathname}?convite=${code}`;
-    $("#inviteBox").innerHTML = `<div class="card card-soft stack-sm"><div class="small">Mande para a pessoa (só funciona uma vez, por 7 dias):</div>
+    $("#inviteBox").innerHTML = `<div class="card card-soft stack-sm"><div class="small">Mande para a pessoa. O link funciona uma vez, por 7 dias. Acesso: <strong>${dias ? `até ${fmtDate(addDaysISO(dias))}` : "permanente, até você remover"}</strong>.</div>
       <input readonly value="${esc(link)}" id="inviteLink" /><div class="row"><button type="button" class="btn btn-primary btn-sm" data-act="copy-invite">Copiar link</button><span class="muted tiny">Código: ${esc(code)}</span></div></div>`;
   } catch (e) { reportErr(e); }
 }
@@ -1630,7 +1714,7 @@ function openVoiceModal() {
   <div class="stack" style="text-align:center">
     ${temVoz ? `<button type="button" class="mic" id="micBtn" data-act="mic" aria-label="Gravar">🎤</button><div class="muted small" id="micHint">Toque e fale. Ex.: "acabou o leite e o requeijão, comprei 4 latas de milho, usei 2 cubos de carne moída"</div>`
     : `<div class="note">Este navegador não tem reconhecimento de voz. Digite o comando abaixo (no celular, o microfone do teclado também funciona).</div>`}
-    <textarea id="vozTexto" rows="3" maxlength="500" placeholder="O que mudou na despensa?" style="text-align:left"></textarea>
+    <textarea id="vozTexto" rows="3" maxlength="20000" placeholder="O que mudou na despensa?" style="text-align:left"></textarea>
     <button type="button" class="btn btn-outline" data-act="voz-interpretar">Interpretar</button>
     <div id="vozPreview" style="text-align:left"></div>
   </div>`);
@@ -1708,7 +1792,7 @@ document.addEventListener("click", async (ev) => {
   if (state.catOpen && !ev.target.closest(".dd")) { state.catOpen = false; renderTab(); }
   const el = ev.target.closest("[data-act]");
   if (!el) {
-    if (ev.target.id === "modal") closeModal();
+    // clicar fora do quadro não fecha mais (evita perder o que estava fazendo)
     return;
   }
   const act = el.dataset.act, id = el.dataset.id, v = el.dataset.v;
@@ -1763,7 +1847,7 @@ document.addEventListener("click", async (ev) => {
     case "ing-del": return el.closest(".ing-row")?.remove();
     case "nota": return openNotaModal();
     case "nota-parse": return parseNota();
-    case "nota-save": return saveNota();
+    case "nota-save": state._modalSujo = false; return saveNota();
     case "preco-novo": return state.itens.length ? openPrecoModal() : toast("Cadastre itens primeiro.");
     case "rotulo-new": return openRotuloModal();
     case "rotulo-aprovar": try { await S().update(P(), "guia_rotulos", id, { tier: "aprovadas", ...carimbo() }); } catch (e) { reportErr(e); } return;
@@ -1772,6 +1856,7 @@ document.addEventListener("click", async (ev) => {
     case "invite": return makeInvite();
     case "notif-ativar": return ativarNotificacoes();
     case "local-del": return delLocal(num(v));
+    case "cat-del": return delCategoria(num(v));
     case "copy-invite": try { await navigator.clipboard.writeText(fval("inviteLink")); toast("Link copiado."); } catch { $("#inviteLink").select(); } return;
     case "member-remove":
       if (confirm("Remover esta pessoa da despensa?")) { try { await S().removeMember(P(), id); toast("Removido."); closeModal(); } catch (e) { reportErr(e); } }
@@ -1782,13 +1867,14 @@ document.addEventListener("click", async (ev) => {
     case "voice-open": return openVoiceModal();
     case "mic": return startVoice();
     case "voz-interpretar": return previewVoz();
-    case "voz-aplicar": return aplicarVoz();
+    case "voz-aplicar": state._modalSujo = false; return aplicarVoz();
     case "modal-close": return closeModal();
   }
 });
 
 document.addEventListener("submit", (ev) => {
   const f = ev.target;
+  state._modalSujo = false; // salvar não pede confirmação
   const handlers = {
     emailForm: loginEmail,
     createForm: createPantry,
@@ -1807,12 +1893,14 @@ document.addEventListener("submit", (ev) => {
     settingsForm: () => saveSettings(),
     agentForm: () => saveAgent(),
     localForm: () => saveLocal(),
+    catForm: () => saveCategoria(),
     monitorForm: () => saveMonitor()
   };
   modalHandlers[f.id]?.();
 });
 
 document.addEventListener("input", (ev) => {
+  if ($("#modalBox").contains(ev.target)) state._modalSujo = true;
   if (ev.target.id === "nTexto") {
     clearTimeout(state._notaT);
     state._notaT = setTimeout(() => { if (fval("nTexto").trim()) parseNota(); }, 500);
